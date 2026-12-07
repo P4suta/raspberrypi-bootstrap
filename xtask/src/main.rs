@@ -199,6 +199,17 @@ fn validate_documents(hub: &str, ntfy: &str, server: &Value) -> Result<()> {
         server["enable-signup"] == false,
         "public sign-up must be disabled"
     );
+    let manager: Vec<_> = server["log-level-overrides"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|entry| entry.contains("tag=manager"))
+        .collect();
+    ensure!(
+        manager == ["tag=manager -> warn"],
+        "log the ntfy manager tag at warning level, because each per-minute stats line rewrites journal pages on the SD card"
+    );
     Ok(())
 }
 
@@ -334,7 +345,31 @@ mod tests {
     }
 
     fn server() -> Value {
-        json!({"auth-file":"/var/lib/ntfy/auth.db", "auth-default-access":"deny-all", "enable-signup":false})
+        json!({"auth-file":"/var/lib/ntfy/auth.db", "auth-default-access":"deny-all", "enable-signup":false, "log-level-overrides":["tag=manager -> warn"]})
+    }
+
+    #[test]
+    fn refuses_ntfy_configurations_that_log_routine_server_stats() {
+        for overrides in [
+            Value::Null,
+            json!([]),
+            json!("tag=manager -> warn"),
+            json!(["tag=manager -> info"]),
+            json!(["tag=manager -> debug", "tag=manager -> warn"]),
+            json!(["tag=startup -> warn"]),
+        ] {
+            let mut config = server();
+            config["log-level-overrides"] = overrides.clone();
+            assert!(
+                validate_documents(
+                    &container(&pinned(), "127.0.0.1:8090:8090"),
+                    &container(&pinned(), "127.0.0.1:8081:8080"),
+                    &config,
+                )
+                .is_err(),
+                "accepted {overrides}"
+            );
+        }
     }
 
     #[test]

@@ -168,3 +168,19 @@ journalctl --follow --unit wired-network-recovery.service
 Expect a detection entry within 30 seconds, one reconfigure about three minutes later, and a recovery entry on the next run.
 Then stop the guard with `sudo systemctl stop network-exercise-guard.timer`.
 If networkd restores the route by itself, the journal shows no action and the exercise doesn't test recovery.
+
+## Routine journal lines
+
+A measured journal entry rewrote 20 to 37 pages of 16 KiB in the memory-mapped journal files on the SD card.
+A drop-in for `tailscaled.service` sets [`LogFilterPatterns=`](https://www.freedesktop.org/software/systemd/man/257/systemd.exec.html#LogFilterPatterns=) to drop the `magicsock: disco: node … now using` line that tailscaled writes for each peer path change.
+The pattern matches only at the start of a message, so SSH audit lines that quote it stay in the journal.
+The ntfy configuration logs its `manager` tag at warning level, because journald doesn't apply `LogFilterPatterns=` to units of a user manager.
+
+Applying the profile doesn't restart tailscaled, because a restart ends every Tailscale SSH session.
+Reload the unit files, schedule the restart outside the current session, reconnect, and confirm that SSH lines still appear.
+
+```sh
+sudo systemctl daemon-reload
+sudo systemd-run --unit=tailscaled-journal-filter --on-active=10s /usr/bin/systemctl restart tailscaled.service
+journalctl --unit tailscaled.service --since -5min
+```
