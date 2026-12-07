@@ -17,6 +17,7 @@ NoNewPrivileges=true
 Tmpfs=/data:rw,nodev,nosuid,noexec,size=16m,mode=1777
 Tmpfs=/config:rw,nodev,nosuid,noexec,size=16m,mode=1777
 Tmpfs=/tmp:rw,nodev,nosuid,noexec,size=16m
+HealthCmd=none
 
 [Service]
 ExecStartPre=/usr/bin/test -s %h/sites/study-player/current/index.html

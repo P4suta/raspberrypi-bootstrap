@@ -19,6 +19,7 @@ Exec=serve /config/monitor.toml
 ReadOnly=true
 DropCapability=all
 NoNewPrivileges=true
+HealthCmd=none
 
 [Service]
 Restart=on-failure
