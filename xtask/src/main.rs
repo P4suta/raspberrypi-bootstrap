@@ -77,10 +77,30 @@ fn validate_supervision(document: &str) -> Result<()> {
         health == [("HealthCmd", "none")],
         "declare only HealthCmd=none, because each Podman health check writes its database to the SD card"
     );
-    ensure!(
-        !assignments.contains(&("Container", "Notify", "healthy")),
-        "Notify=healthy waits for a Podman health check"
-    );
+    for &(section, name, value) in &assignments {
+        if section != "Container" {
+            continue;
+        }
+        ensure!(
+            !(name == "Notify" && value.eq_ignore_ascii_case("healthy")),
+            "Notify=healthy waits for a Podman health check"
+        );
+        if name == "PodmanArgs" {
+            let arguments: Vec<_> = value.split_whitespace().collect();
+            ensure!(
+                !arguments
+                    .iter()
+                    .any(|argument| argument.starts_with("--health"))
+                    && !arguments
+                        .iter()
+                        .any(|argument| argument.eq_ignore_ascii_case("--sdnotify=healthy"))
+                    && !arguments.windows(2).any(|pair| {
+                        pair[0] == "--sdnotify" && pair[1].eq_ignore_ascii_case("healthy")
+                    }),
+                "PodmanArgs must not configure a Podman health check"
+            );
+        }
+    }
     let restart = assignments
         .iter()
         .filter(|&&(section, name, _)| section == "Service" && name == "Restart")
@@ -441,6 +461,11 @@ mod tests {
             "HealthCmd=none\nHealthOnFailure=kill\n",
             "HealthCmd=none\nHealthStartupCmd=/bin/true\n",
             "HealthCmd=none\nNotify=healthy\n",
+            "HealthCmd=none\nNotify=Healthy\n",
+            "HealthCmd=none\nPodmanArgs=--health-cmd=/bin/true\n",
+            "HealthCmd=none\nPodmanArgs=--cpus=1 --health-interval 30s\n",
+            "HealthCmd=none\nPodmanArgs=--sdnotify=healthy\n",
+            "HealthCmd=none\nPodmanArgs=--sdnotify healthy\n",
         ] {
             assert!(
                 validate_supervision(&supervised(health)).is_err(),
@@ -468,7 +493,10 @@ mod tests {
     #[test]
     fn accepts_containers_that_disable_health_checks_and_restart_on_failure() -> Result<()> {
         validate_supervision(&supervised("HealthCmd=none\n"))?;
-        validate_supervision(&supervised("HealthCmd=none\nNotify=true\n"))
+        validate_supervision(&supervised("HealthCmd=none\nNotify=true\n"))?;
+        validate_supervision(&supervised(
+            "HealthCmd=none\nPodmanArgs=--cpus=1 --memory=2g\n",
+        ))
     }
 
     #[test]
