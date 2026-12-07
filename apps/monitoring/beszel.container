@@ -18,6 +18,7 @@ DropCapability=all
 NoNewPrivileges=true
 Tmpfs=/tmp:rw,nodev,nosuid,noexec,size=32m,mode=1777
 HealthCmd=none
+HealthInterval=disable
 
 [Service]
 Restart=on-failure
