@@ -175,6 +175,7 @@ A measured journal entry rewrote 20 to 37 pages of 16 KiB in the memory-mapped j
 A drop-in for `tailscaled.service` sets [`LogFilterPatterns=`](https://www.freedesktop.org/software/systemd/man/257/systemd.exec.html#LogFilterPatterns=) to drop the `magicsock: disco: node … now using` line that tailscaled writes for each peer path change.
 The pattern matches only at the start of a message, so SSH audit lines that quote it stay in the journal.
 The ntfy configuration logs its `manager` tag at warning level, because journald doesn't apply `LogFilterPatterns=` to units of a user manager.
+ntfy reads the setting at startup, so run `raspberrypi-maintenance apps-restart notifications` as `apps` after `monitoring-apply`.
 
 Applying the profile doesn't restart tailscaled, because a restart ends every Tailscale SSH session.
 Reload the unit files, schedule the restart outside the current session, reconnect, and confirm that SSH lines still appear.
