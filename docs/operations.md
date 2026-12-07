@@ -123,3 +123,48 @@ Use the administrator account and local network path to recover access.
 The native [Tailscale client](https://github.com/tailscale/tailscale/blob/v1.104.5/client/local/serve.go) defines Serve concurrency behavior.
 The [Raspberry Pi kernel discussion](https://github.com/raspberrypi/linux/issues/6980) explains memory-controller enablement.
 The [systemd network target guidance](https://systemd.io/NETWORK_ONLINE/) explains the rootless runtime's boot dependency.
+
+## Wired network recovery
+
+After five failures in ten seconds, networkd [stops reconfiguring a failed link](https://github.com/systemd/systemd/blob/v257.13/src/network/networkd-link.c#L443-L464) and stops its Dynamic Host Configuration Protocol (DHCP) client.
+It still [accepts a manual reconfigure](https://github.com/systemd/systemd/blob/v257.13/src/network/networkd-link-bus.c#L651-L673).
+The `wired-network-recovery.timer` unit runs `raspberrypi-maintenance network-recover` as root 30 seconds after each run.
+The helper reads `networkctl status --json=short eth0` and treats a failed link, a missing DHCPv4 address, or a missing IPv4 default route as a fault.
+A status query that fails, runs longer than 20 seconds, or returns an unreadable description is also a fault, because an unresponsive networkd can't describe the link.
+Only a readable description of a managed link without carrier causes no action.
+When a fault lasts three minutes, the helper runs `networkctl reconfigure eth0`.
+If the fault persists two minutes later, or the command fails, the helper restarts `systemd-networkd.service`.
+A new round starts at least 10 minutes after the previous one.
+Each unsuccessful round doubles that interval up to one hour, so a persistent fault gets rounds 20 minutes, 40 minutes, and then every hour apart.
+Recovery continues while the fault remains.
+The helper records its progress in `/run/raspberrypi-maintenance/network-recovery.json` before each action, so each boot starts fresh.
+While another host maintenance operation holds the host lock, a run records a deferral and acts on a later run.
+
+The service skips its runs while `/usr/local/bin/raspberrypi-maintenance` or the image's `/etc/systemd/network/01-eth0.network` is absent.
+An older helper without `network-recover` fails each run, so install the current helper before applying the bootstrap declarations.
+After applying, verify the units, the timer schedule, and a quiet journal.
+
+```sh
+sudo systemd-analyze verify /etc/systemd/system/wired-network-recovery.service /etc/systemd/system/wired-network-recovery.timer
+systemctl is-enabled wired-network-recovery.timer
+systemctl is-active wired-network-recovery.timer
+systemctl list-timers wired-network-recovery.timer
+journalctl --unit wired-network-recovery.service --since -10min
+```
+
+On a healthy link, the journal query prints no entries because [`LogLevelMax=notice`](https://www.freedesktop.org/software/systemd/man/257/systemd.exec.html#LogLevelMax=) drops routine start and finish messages.
+Each detection, action, and recovery appears as a warning or notice entry, and a failed run appears as an error.
+
+To exercise a fault, delete only the IPv4 default route, which keeps the local network address.
+Tailscale connections that need the default route stop until recovery, so keep a local-network SSH session open.
+Arm a guard that reconfigures the link if recovery doesn't happen.
+
+```sh
+sudo systemd-run --unit=network-exercise-guard --on-active=20min /usr/bin/networkctl reconfigure eth0
+sudo ip -4 route del default dev eth0 table main
+journalctl --follow --unit wired-network-recovery.service
+```
+
+Expect a detection entry within 30 seconds, one reconfigure about three minutes later, and a recovery entry on the next run.
+Then stop the guard with `sudo systemctl stop network-exercise-guard.timer`.
+If networkd restores the route by itself, the journal shows no action and the exercise doesn't test recovery.

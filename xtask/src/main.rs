@@ -3,6 +3,7 @@ use serde_json::Value;
 use std::{env, fs, path::Path};
 
 mod host;
+mod network;
 mod operations;
 mod publication;
 mod routing;
@@ -11,9 +12,16 @@ pub(crate) struct OperationLock(fs::File);
 
 impl OperationLock {
     pub(crate) fn acquire(file: fs::File) -> Result<Self> {
-        file.try_lock()
-            .context("another operation holds the lock")?;
-        Ok(Self(file))
+        Self::try_acquire(file)?.context("another operation holds the lock")
+    }
+
+    /// Returns `None` while another holder keeps the lock.
+    pub(crate) fn try_acquire(file: fs::File) -> Result<Option<Self>> {
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self(file))),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(error)) => Err(error.into()),
+        }
     }
 }
 
@@ -25,7 +33,7 @@ impl Drop for OperationLock {
     }
 }
 
-const USAGE: &str = "raspberrypi-maintenance check | check-publication | check-dependencies | preflight | preflight-init MISE AGENT | humidity-prepare DIRECTORY ADDRESS | cached CONFIG ID | prepare|retire-nas|reader-password|reader-password-resume|reader-password-check|configure|status|notifications|verify CONFIG | host-plan|host-check CONFIG | host-apply CONFIG BACKUP | host-restore|agent-migrate|agent-restore BACKUP | host-recover | portal-render CONFIG OUTPUT | memory-bootline PATH | source-stage SOURCE OUTPUT | source-verify SOURCE | apps-check | monitoring-check | apps-restart metrics|notifications|agent|telephone";
+const USAGE: &str = "raspberrypi-maintenance check | check-publication | check-dependencies | preflight | preflight-init MISE AGENT | humidity-prepare DIRECTORY ADDRESS | cached CONFIG ID | prepare|retire-nas|reader-password|reader-password-resume|reader-password-check|configure|status|notifications|verify CONFIG | host-plan|host-check CONFIG | host-apply CONFIG BACKUP | host-restore|agent-migrate|agent-restore BACKUP | host-recover | network-recover | portal-render CONFIG OUTPUT | memory-bootline PATH | source-stage SOURCE OUTPUT | source-verify SOURCE | apps-check | monitoring-check | apps-restart metrics|notifications|agent|telephone";
 
 fn values<'a>(document: &'a str, key: &str) -> Result<Vec<&'a str>> {
     let mut section = "";
@@ -176,6 +184,7 @@ fn main() -> Result<()> {
         }
         [command, backup] if command == "host-restore" => host::restore(Path::new(backup)),
         [command] if command == "host-recover" => host::recover(),
+        [command] if command == "network-recover" => network::recover(),
         [command, path] if command == "memory-bootline" => host::bootline(Path::new(path)),
         [command, source, destination] if command == "source-stage" => {
             host::stage(Path::new(source), Path::new(destination))
@@ -221,6 +230,7 @@ fn main() -> Result<()> {
 }
 
 fn check(root: &Path) -> Result<()> {
+    network::check(root)?;
     let memory = fs::read_to_string(root.join(
         "image/layer/tailscale-development.d/for/linux-base/cmdline.d/90-memory-accounting",
     ))?;
@@ -245,9 +255,29 @@ fn check(root: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{validate_container, validate_documents};
-    use anyhow::Result;
+    use super::{OperationLock, validate_container, validate_documents};
+    use anyhow::{Context, Result};
     use serde_json::{Value, json};
+    use std::fs;
+
+    #[test]
+    fn a_held_lock_defers_instead_of_failing() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("pi-operation-lock-{}", std::process::id()));
+        let open = || {
+            fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&path)
+        };
+        let held = OperationLock::try_acquire(open()?)?.context("first holder")?;
+        assert!(OperationLock::try_acquire(open()?)?.is_none());
+        assert!(OperationLock::acquire(open()?).is_err());
+        drop(held);
+        assert!(OperationLock::try_acquire(open()?)?.is_some());
+        fs::remove_file(path)?;
+        Ok(())
+    }
 
     fn container(image: &str, port: &str) -> String {
         format!(

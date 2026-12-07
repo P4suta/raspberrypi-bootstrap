@@ -16,14 +16,23 @@ const BOOT: &str = "/boot/firmware/cmdline.txt";
 const CONFIG: &str = "/etc/raspberrypi-maintenance/host.json";
 const PENDING: &str = "/var/lib/raspberrypi-maintenance/pending-host-backup";
 
-fn host_lock() -> Result<crate::OperationLock> {
-    let file = OpenOptions::new()
+fn lock_file() -> Result<fs::File> {
+    Ok(OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .mode(0o600)
-        .open("/run/raspberrypi-maintenance.lock")?;
-    crate::OperationLock::acquire(file).context("another host maintenance operation is active")
+        .open("/run/raspberrypi-maintenance.lock")?)
+}
+
+fn host_lock() -> Result<crate::OperationLock> {
+    crate::OperationLock::acquire(lock_file()?)
+        .context("another host maintenance operation is active")
+}
+
+/// Takes the host maintenance lock without waiting, or returns `None` while another operation holds it.
+pub(crate) fn try_lock() -> Result<Option<crate::OperationLock>> {
+    crate::OperationLock::try_acquire(lock_file()?)
 }
 
 struct FileChange {
@@ -84,7 +93,7 @@ fn write_new(path: &Path, content: &[u8], mode: u32) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn replace(path: &Path, content: &[u8], mode: u32) -> Result<()> {
+pub(crate) fn replace(path: &Path, content: &[u8], mode: u32) -> Result<()> {
     if let Ok(metadata) = fs::symlink_metadata(path) {
         ensure!(
             metadata.is_file() && !metadata.file_type().is_symlink(),

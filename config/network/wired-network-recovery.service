@@ -1,0 +1,11 @@
+[Unit]
+Description=Recover wired networking after networkd stops managing eth0
+ConditionFileIsExecutable=/usr/local/bin/raspberrypi-maintenance
+ConditionPathExists=/etc/systemd/network/01-eth0.network
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/raspberrypi-maintenance network-recover
+TimeoutStartSec=5min
+LogLevelMax=notice
+SyslogLevel=err
