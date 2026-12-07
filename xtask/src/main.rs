@@ -58,8 +58,36 @@ fn values<'a>(document: &'a str, key: &str) -> Result<Vec<&'a str>> {
     Ok(found)
 }
 
+fn seconds(duration: &str) -> Result<u64> {
+    let mut total = 0;
+    let mut digits = String::new();
+    for character in duration.chars() {
+        if character.is_ascii_digit() {
+            digits.push(character);
+            continue;
+        }
+        let scale = match character {
+            'h' => 3600,
+            'm' => 60,
+            's' => 1,
+            _ => bail!("unsupported duration unit in {duration}"),
+        };
+        total += digits
+            .parse::<u64>()
+            .context("each duration unit needs a number")?
+            * scale;
+        digits.clear();
+    }
+    ensure!(
+        digits.is_empty() && total > 0,
+        "invalid duration {duration}"
+    );
+    Ok(total)
+}
+
 fn validate_container(document: &str) -> Result<()> {
     const SHA256_HEX_LENGTH: usize = 64;
+    const SLOWEST_ROUTINE_HEALTH_WRITE: u64 = 300;
     const PUBLISHED_PORT_FIELDS: usize = 3;
     const LOOPBACK_HOST: &str = "127.0.0.1";
     let images = values(document, "Image")?;
@@ -98,6 +126,17 @@ fn validate_container(document: &str) -> Result<()> {
         ensure!(
             values(document, name)? == [required],
             "invalid container boundary: {name}"
+        );
+    }
+    if !values(document, "HealthCmd")?.is_empty() {
+        let intervals = values(document, "HealthInterval")?;
+        ensure!(
+            intervals.len() == 1,
+            "a health check needs one HealthInterval"
+        );
+        ensure!(
+            seconds(intervals[0])? >= SLOWEST_ROUTINE_HEALTH_WRITE,
+            "each health check writes to the SD card, so run it at most every five minutes"
         );
     }
     Ok(())
@@ -216,7 +255,7 @@ fn check(root: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{OperationLock, validate_documents};
+    use super::{OperationLock, validate_container, validate_documents};
     use anyhow::{Context, Result};
     use serde_json::{Value, json};
     use std::fs;
@@ -362,6 +401,37 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn checked(interval: &str) -> String {
+        format!(
+            "{}HealthCmd=/bin/true\n{interval}",
+            container(&pinned(), "127.0.0.1:8097:8080")
+        )
+    }
+
+    #[test]
+    fn refuses_health_checks_more_often_than_every_five_minutes() {
+        for interval in [
+            "",
+            "HealthInterval=30s\n",
+            "HealthInterval=4m59s\n",
+            "HealthInterval=300ms\n",
+            "HealthInterval=5m\nHealthInterval=30s\n",
+        ] {
+            assert!(
+                validate_container(&checked(interval)).is_err(),
+                "accepted {interval:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_health_checks_every_five_minutes_or_less_often() -> Result<()> {
+        for interval in ["5m", "300s", "1h"] {
+            validate_container(&checked(&format!("HealthInterval={interval}\n")))?;
+        }
+        Ok(())
     }
 
     #[test]
