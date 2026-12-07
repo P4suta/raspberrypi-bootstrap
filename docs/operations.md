@@ -185,3 +185,6 @@ sudo systemctl daemon-reload
 sudo systemd-run --unit=tailscaled-journal-filter --on-active=10s /usr/bin/systemctl restart tailscaled.service
 journalctl --unit tailscaled.service --since -5min
 ```
+
+Reverting the declaration leaves the drop-in in place, and `host-restore` doesn't manage it.
+To see path changes while diagnosing connectivity, delete `/etc/systemd/system/tailscaled.service.d/50-journal-filter.conf` and restart tailscaled with the same commands.
