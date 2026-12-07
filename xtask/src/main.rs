@@ -86,6 +86,10 @@ fn validate_supervision(document: &str) -> Result<()> {
             "Notify=healthy waits for a Podman health check"
         );
         if name == "PodmanArgs" {
+            ensure!(
+                !value.contains(['"', '\'', '\\']),
+                "quoted or escaped PodmanArgs need native review"
+            );
             let arguments: Vec<_> = value.split_whitespace().collect();
             ensure!(
                 !arguments
@@ -466,6 +470,10 @@ mod tests {
             "HealthCmd=none\nPodmanArgs=--cpus=1 --health-interval 30s\n",
             "HealthCmd=none\nPodmanArgs=--sdnotify=healthy\n",
             "HealthCmd=none\nPodmanArgs=--sdnotify healthy\n",
+            "HealthCmd=none\nPodmanArgs=\"--health-cmd=/bin/true\"\n",
+            "HealthCmd=none\nPodmanArgs=--hea\"\"lth-cmd=/bin/true\n",
+            "HealthCmd=none\nPodmanArgs='--health-cmd=/bin/true'\n",
+            "HealthCmd=none\nPodmanArgs=--hea\\lth-cmd=/bin/true\n",
         ] {
             assert!(
                 validate_supervision(&supervised(health)).is_err(),
