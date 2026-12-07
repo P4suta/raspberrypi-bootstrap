@@ -51,6 +51,22 @@ owner = "root"
 group = "root"
 mode = "0644"
 
+[bootstrap.directories."/etc/systemd/system/tailscaled.service.d"]
+os = "linux"
+owner = "root"
+group = "root"
+mode = "0755"
+
+[bootstrap.files."/etc/systemd/system/tailscaled.service.d/50-journal-filter.conf"]
+os = "linux"
+content = """
+[Service]
+LogFilterPatterns=~^magicsock: disco: node \\[[^]]+\\] d:[0-9a-f]+ now using
+"""
+owner = "root"
+group = "root"
+mode = "0644"
+
 [bootstrap.files."/etc/systemd/system/wired-network-recovery.service"]
 os = "linux"
 source = "config/network/wired-network-recovery.service"
