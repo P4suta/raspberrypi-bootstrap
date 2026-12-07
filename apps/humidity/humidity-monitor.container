@@ -20,6 +20,7 @@ ReadOnly=true
 DropCapability=all
 NoNewPrivileges=true
 HealthCmd=none
+HealthInterval=disable
 
 [Service]
 Restart=on-failure

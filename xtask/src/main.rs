@@ -68,14 +68,15 @@ fn values<'a>(document: &'a str, key: &str) -> Result<Vec<&'a str>> {
 /// Each Podman health check run writes the libpod database on the SD card, so systemd supervises app containers instead.
 fn validate_supervision(document: &str) -> Result<()> {
     let assignments = assignments(document)?;
-    let health: Vec<_> = assignments
+    let mut health: Vec<_> = assignments
         .iter()
         .filter(|&&(section, name, _)| section == "Container" && name.starts_with("Health"))
         .map(|&(_, name, value)| (name, value))
         .collect();
+    health.sort_unstable();
     ensure!(
-        health == [("HealthCmd", "none")],
-        "declare only HealthCmd=none, because each Podman health check writes its database to the SD card"
+        health == [("HealthCmd", "none"), ("HealthInterval", "disable")],
+        "declare only HealthCmd=none and HealthInterval=disable, because each Podman health check writes its database to the SD card and HealthCmd=none alone still leaves a health timer"
     );
     for &(section, name, value) in &assignments {
         if section != "Container" {
@@ -454,26 +455,39 @@ mod tests {
         )
     }
 
+    const HEALTH_OFF: &str = "HealthCmd=none\nHealthInterval=disable\n";
+
     #[test]
-    fn refuses_containers_that_keep_a_podman_health_check() {
+    fn refuses_containers_that_keep_a_podman_health_check_or_timer() {
+        for extra in [
+            "HealthInterval=5m\n",
+            "HealthCmd=/bin/true\n",
+            "HealthInterval=disable\n",
+            "HealthOnFailure=kill\n",
+            "HealthStartupCmd=/bin/true\n",
+            "Notify=healthy\n",
+            "Notify=Healthy\n",
+            "PodmanArgs=--health-cmd=/bin/true\n",
+            "PodmanArgs=--cpus=1 --health-interval 30s\n",
+            "PodmanArgs=--sdnotify=healthy\n",
+            "PodmanArgs=--sdnotify healthy\n",
+            "PodmanArgs=\"--health-cmd=/bin/true\"\n",
+            "PodmanArgs=--hea\"\"lth-cmd=/bin/true\n",
+            "PodmanArgs='--health-cmd=/bin/true'\n",
+            "PodmanArgs=--hea\\lth-cmd=/bin/true\n",
+        ] {
+            let health = format!("{HEALTH_OFF}{extra}");
+            assert!(
+                validate_supervision(&supervised(&health)).is_err(),
+                "accepted {health:?}"
+            );
+        }
         for health in [
             "",
-            "HealthCmd=/bin/true\n",
-            "HealthCmd=none\nHealthInterval=5m\n",
-            "HealthCmd=none\nHealthCmd=/bin/true\n",
-            "HealthCmd=/bin/true\nHealthCmd=none\n",
-            "HealthCmd=none\nHealthOnFailure=kill\n",
-            "HealthCmd=none\nHealthStartupCmd=/bin/true\n",
-            "HealthCmd=none\nNotify=healthy\n",
-            "HealthCmd=none\nNotify=Healthy\n",
-            "HealthCmd=none\nPodmanArgs=--health-cmd=/bin/true\n",
-            "HealthCmd=none\nPodmanArgs=--cpus=1 --health-interval 30s\n",
-            "HealthCmd=none\nPodmanArgs=--sdnotify=healthy\n",
-            "HealthCmd=none\nPodmanArgs=--sdnotify healthy\n",
-            "HealthCmd=none\nPodmanArgs=\"--health-cmd=/bin/true\"\n",
-            "HealthCmd=none\nPodmanArgs=--hea\"\"lth-cmd=/bin/true\n",
-            "HealthCmd=none\nPodmanArgs='--health-cmd=/bin/true'\n",
-            "HealthCmd=none\nPodmanArgs=--hea\\lth-cmd=/bin/true\n",
+            "HealthCmd=none\n",
+            "HealthInterval=disable\n",
+            "HealthCmd=/bin/true\nHealthInterval=disable\n",
+            "HealthCmd=none\nHealthInterval=30s\n",
         ] {
             assert!(
                 validate_supervision(&supervised(health)).is_err(),
@@ -485,26 +499,21 @@ mod tests {
     #[test]
     fn refuses_containers_that_systemd_does_not_restart() {
         let unrestarted = format!(
-            "{}HealthCmd=none\n",
+            "{}{HEALTH_OFF}",
             container(&pinned(), "127.0.0.1:8097:8080")
         );
         assert!(validate_supervision(&unrestarted).is_err());
-        assert!(
-            validate_supervision(&unrestarted.replace(
-                "HealthCmd=none\n",
-                "HealthCmd=none\n[Service]\nRestart=no\n"
-            ))
-            .is_err()
-        );
+        assert!(validate_supervision(&format!("{unrestarted}[Service]\nRestart=no\n")).is_err());
     }
 
     #[test]
-    fn accepts_containers_that_disable_health_checks_and_restart_on_failure() -> Result<()> {
-        validate_supervision(&supervised("HealthCmd=none\n"))?;
-        validate_supervision(&supervised("HealthCmd=none\nNotify=true\n"))?;
-        validate_supervision(&supervised(
-            "HealthCmd=none\nPodmanArgs=--cpus=1 --memory=2g\n",
-        ))
+    fn accepts_containers_without_health_checks_that_restart_on_failure() -> Result<()> {
+        validate_supervision(&supervised(HEALTH_OFF))?;
+        validate_supervision(&supervised("HealthInterval=disable\nHealthCmd=none\n"))?;
+        validate_supervision(&supervised(&format!("{HEALTH_OFF}Notify=true\n")))?;
+        validate_supervision(&supervised(&format!(
+            "{HEALTH_OFF}PodmanArgs=--cpus=1 --memory=2g\n"
+        )))
     }
 
     #[test]
