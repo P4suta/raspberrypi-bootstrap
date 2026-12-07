@@ -13,6 +13,37 @@ const MAX_FIRST_CHECK: u64 = 300 * MICROSECONDS;
 const DEFAULT_ACCURACY: &str = "1min";
 const DEFAULT_SYSLOG_LEVEL: &str = "info";
 const JOURNAL_LEVEL: &str = "notice";
+/// The `[Unit]` settings that systemd v257 parses with `config_parse_unit_deps`.
+const DEPENDENCIES: [&str; 19] = [
+    "Requires",
+    "Requisite",
+    "Wants",
+    "BindsTo",
+    "BindTo",
+    "Upholds",
+    "Conflicts",
+    "Before",
+    "After",
+    "OnSuccess",
+    "OnFailure",
+    "PropagatesReloadTo",
+    "PropagateReloadTo",
+    "ReloadPropagatedFrom",
+    "PropagateReloadFrom",
+    "PropagatesStopTo",
+    "StopPropagatedFrom",
+    "PartOf",
+    "JoinsNamespaceOf",
+];
+/// The `[Timer]` settings that systemd v257 parses with `config_parse_timer` into one list.
+const TIMERS: [&str; 6] = [
+    "OnCalendar",
+    "OnActiveSec",
+    "OnBootSec",
+    "OnStartupSec",
+    "OnUnitActiveSec",
+    "OnUnitInactiveSec",
+];
 
 /// Checks the recovery units under `config/network` against the recovery contract.
 pub(crate) fn check(root: &Path) -> Result<()> {
@@ -57,16 +88,29 @@ impl<'a> Unit<'a> {
         Ok(Self(entries))
     }
 
-    /// The effective list, where an empty assignment clears earlier values.
+    /// Every assignment to a key in order, including empty ones.
+    fn assignments(&self, section: &str, key: &str) -> impl Iterator<Item = &'a str> {
+        self.0
+            .iter()
+            .filter(move |&&(entry_section, entry_key, _)| {
+                entry_section == section && entry_key == key
+            })
+            .map(|&(_, _, value)| value)
+    }
+
+    /// The effective list, where an empty assignment clears the values that systemd resets.
     fn values(&self, section: &str, key: &str) -> Vec<&'a str> {
         let mut values = Vec::new();
-        for (entry_section, entry_key, value) in &self.0 {
-            if *entry_section == section && *entry_key == key {
-                if value.is_empty() {
+        for &(entry_section, entry_key, value) in &self.0 {
+            if entry_section != section {
+                continue;
+            }
+            if value.is_empty() {
+                if resets(section, key, entry_key) {
                     values.clear();
-                } else {
-                    values.push(*value);
                 }
+            } else if entry_key == key {
+                values.push(value);
             }
         }
         values
@@ -81,6 +125,28 @@ impl<'a> Unit<'a> {
             .into_iter()
             .flat_map(str::split_whitespace)
             .collect()
+    }
+}
+
+/// Whether an empty assignment to `assigned` clears the values of `key`.
+/// systemd v257 `config_parse_unit_deps` ignores an empty dependency, and `config_parse_timer` frees every timer.
+fn resets(section: &str, key: &str, assigned: &str) -> bool {
+    match section {
+        "Unit" if DEPENDENCIES.contains(&key) => false,
+        "Timer" if TIMERS.contains(&key) => TIMERS.contains(&assigned),
+        _ => assigned == key,
+    }
+}
+
+/// systemd's `parse_boolean`, or `None` for a value that `config_parse_bool` ignores.
+fn boolean(value: &str) -> Option<bool> {
+    let spelled = |words: [&str; 6]| words.iter().any(|word| word.eq_ignore_ascii_case(value));
+    if spelled(["1", "yes", "y", "true", "t", "on"]) {
+        Some(true)
+    } else if spelled(["0", "no", "n", "false", "f", "off"]) {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -107,6 +173,13 @@ fn service(text: &str) -> Result<()> {
     ensure!(
         unit.value("Service", "Type") == Some("oneshot"),
         "the recovery service must be a oneshot run"
+    );
+    ensure!(
+        unit.assignments("Service", "RemainAfterExit")
+            .filter_map(boolean)
+            .last()
+            != Some(true),
+        "RemainAfterExit keeps the service active, so the timer never fires again"
     );
     ensure!(
         unit.values("Service", "ExecStart") == [HELPER],
@@ -260,6 +333,12 @@ mod tests {
         format!("{text}{line}\n")
     }
 
+    /// Replaces text that the fixture must contain, so a stale fixture fails loudly.
+    fn swap(text: &str, from: &str, to: &str) -> String {
+        assert!(text.contains(from), "fixture lacks {from:?}");
+        text.replacen(from, to, 1)
+    }
+
     #[test]
     fn the_repository_units_keep_the_recovery_contract() -> Result<()> {
         service(SERVICE)?;
@@ -318,6 +397,56 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_dependency_assignment_keeps_earlier_dependencies() {
+        for lines in [
+            "PartOf=systemd-networkd.service\nPartOf=",
+            "Wants=network-online.target\nWants=",
+        ] {
+            let altered = add(SERVICE, "Unit", lines);
+            assert!(service(&altered).is_err(), "accepted {lines:?}");
+        }
+    }
+
+    #[test]
+    fn an_empty_exec_start_still_resets_the_command_list() -> Result<()> {
+        service(&swap(
+            SERVICE,
+            "ExecStart=",
+            "ExecStart=/usr/bin/true\nExecStart=\nExecStart=",
+        ))
+    }
+
+    #[test]
+    fn rejects_a_service_that_stays_active_after_its_run() {
+        for value in ["yes", "true", "on", "1", "y", "t", "YES", "On"] {
+            let altered = append(SERVICE, &format!("RemainAfterExit={value}"));
+            assert!(
+                service(&altered).is_err(),
+                "accepted RemainAfterExit={value}"
+            );
+        }
+        for lines in [
+            "RemainAfterExit=yes\nRemainAfterExit=",
+            "RemainAfterExit=yes\nRemainAfterExit=maybe",
+        ] {
+            let altered = append(SERVICE, lines);
+            assert!(service(&altered).is_err(), "accepted {lines:?}");
+        }
+    }
+
+    #[test]
+    fn accepts_a_service_that_ends_inactive() -> Result<()> {
+        for lines in [
+            "RemainAfterExit=no",
+            "RemainAfterExit=OFF",
+            "RemainAfterExit=yes\nRemainAfterExit=false",
+        ] {
+            service(&append(SERVICE, lines))?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn rejects_unit_syntax_the_check_cannot_read() {
         for altered in [
             SERVICE.replace("Type=oneshot", "Type=\\\noneshot"),
@@ -345,6 +474,26 @@ mod tests {
             assert!(timer(&altered).is_err(), "accepted:\n{altered}");
         }
         assert!(timer(&add(TIMER, "Timer", "Unit=wired-network-recovery.service")).is_ok());
+    }
+
+    #[test]
+    fn an_empty_timer_assignment_resets_every_earlier_timer() {
+        for to in [
+            "OnUnitInactiveSec=30s\nOnBootSec=\nOnBootSec=1min\n",
+            "OnUnitInactiveSec=30s\nOnCalendar=\nOnBootSec=1min\n",
+        ] {
+            let altered = swap(TIMER, "OnBootSec=1min\nOnUnitInactiveSec=30s\n", to);
+            assert!(timer(&altered).is_err(), "accepted:\n{altered}");
+        }
+    }
+
+    #[test]
+    fn other_timer_settings_keep_their_own_empty_assignments() -> Result<()> {
+        timer(&add(
+            &swap(TIMER, "AccuracySec=1s\n", ""),
+            "Timer",
+            "AccuracySec=1s\nUnit=\nOnActiveSec=",
+        ))
     }
 
     #[test]

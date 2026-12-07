@@ -1,5 +1,5 @@
 use super::{
-    Action, BootId, INTERFACE, Priority, Recovery, Unavailable, Uptime, carry_out, decide,
+    Action, BootId, Health, INTERFACE, Priority, Recovery, Unavailable, Uptime, carry_out, decide,
     description, resume, save,
 };
 use anyhow::{Context, Result, anyhow, ensure};
@@ -113,6 +113,16 @@ fn query(command: &mut Command, limit: Duration) -> Result<Result<Vec<u8>, Unava
     }
 }
 
+/// Pairs the link's health with the time its status query returned.
+/// A slow query therefore can't shorten the fault grace period.
+fn observe(
+    query: impl FnOnce() -> Result<Health>,
+    clock: impl FnOnce() -> Result<Uptime>,
+) -> Result<(Health, Uptime)> {
+    let health = query()?;
+    Ok((health, clock()?))
+}
+
 pub(crate) fn recover() -> Result<()> {
     let Some(_lock) = crate::host::try_lock()? else {
         journal(
@@ -122,16 +132,20 @@ pub(crate) fn recover() -> Result<()> {
         return Ok(());
     };
     let boot = BootId::parse(&fs::read_to_string("/proc/sys/kernel/random/boot_id")?)?;
-    let now = Uptime::parse(&fs::read_to_string("/proc/uptime")?)?;
     let (state, discarded) = resume(read_state()?.as_deref(), &boot);
     if let Some(event) = discarded {
         journal(event.priority(), event);
         fs::remove_file(STATE).context("remove unreadable network recovery state")?;
     }
-    let health = description::health(query(
-        Command::new(NETWORKCTL).args(["status", "--json=short", INTERFACE]),
-        STATUS_LIMIT,
-    )?);
+    let (health, now) = observe(
+        || {
+            Ok(description::health(query(
+                Command::new(NETWORKCTL).args(["status", "--json=short", INTERFACE]),
+                STATUS_LIMIT,
+            )?))
+        },
+        || Uptime::parse(&fs::read_to_string("/proc/uptime")?),
+    )?;
     carry_out(
         decide(&state, health, now),
         &state,
@@ -143,13 +157,28 @@ pub(crate) fn recover() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::query;
-    use crate::network::Unavailable;
+    use super::{observe, query};
+    use crate::network::{Health, Unavailable, Uptime};
     use anyhow::Result;
     use std::{
+        cell::Cell,
         process::Command,
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn the_clock_is_read_after_the_status_query_returns() -> Result<()> {
+        let queried = Cell::new(false);
+        let observed = observe(
+            || {
+                queried.set(true);
+                Ok(Health::Healthy)
+            },
+            || Ok(Uptime(if queried.get() { 200 } else { 180 })),
+        )?;
+        assert_eq!(observed, (Health::Healthy, Uptime(200)));
+        Ok(())
+    }
 
     fn shell(script: &str) -> Command {
         let mut command = Command::new("/bin/sh");
