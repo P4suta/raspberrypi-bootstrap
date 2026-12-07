@@ -18,8 +18,7 @@ ReadOnly=true
 DropCapability=all
 NoNewPrivileges=true
 Tmpfs=/tmp:rw,nodev,nosuid,noexec,size=16m,mode=1777
-HealthCmd=/usr/sbin/nginx -t -c /etc/excalidraw/nginx.conf
-HealthInterval=5m
+HealthCmd=none
 
 [Service]
 Restart=on-failure

@@ -35,7 +35,8 @@ impl Drop for OperationLock {
 
 const USAGE: &str = "raspberrypi-maintenance check | check-publication | check-dependencies | preflight | preflight-init MISE AGENT | humidity-prepare DIRECTORY ADDRESS | cached CONFIG ID | prepare|retire-nas|reader-password|reader-password-resume|reader-password-check|configure|status|notifications|verify CONFIG | host-plan|host-check CONFIG | host-apply CONFIG BACKUP | host-restore|agent-migrate|agent-restore BACKUP | host-recover | network-recover | portal-render CONFIG OUTPUT | memory-bootline PATH | source-stage SOURCE OUTPUT | source-verify SOURCE | apps-check | monitoring-check | apps-restart metrics|notifications|agent|telephone";
 
-fn values<'a>(document: &'a str, key: &str) -> Result<Vec<&'a str>> {
+/// Returns each `(section, key, value)` assignment of a unit in order.
+fn assignments(document: &str) -> Result<Vec<(&str, &str, &str)>> {
     let mut section = "";
     let mut found = Vec::new();
     for line in document.lines().map(str::trim) {
@@ -51,43 +52,70 @@ fn values<'a>(document: &'a str, key: &str) -> Result<Vec<&'a str>> {
             continue;
         }
         let (name, value) = line.split_once('=').context("invalid unit assignment")?;
-        if section == "Container" && name.trim() == key {
-            found.push(value.trim());
-        }
+        found.push((section, name.trim(), value.trim()));
     }
     Ok(found)
 }
 
-fn seconds(duration: &str) -> Result<u64> {
-    let mut total = 0;
-    let mut digits = String::new();
-    for character in duration.chars() {
-        if character.is_ascii_digit() {
-            digits.push(character);
-            continue;
-        }
-        let scale = match character {
-            'h' => 3600,
-            'm' => 60,
-            's' => 1,
-            _ => bail!("unsupported duration unit in {duration}"),
-        };
-        total += digits
-            .parse::<u64>()
-            .context("each duration unit needs a number")?
-            * scale;
-        digits.clear();
-    }
+fn values<'a>(document: &'a str, key: &str) -> Result<Vec<&'a str>> {
+    Ok(assignments(document)?
+        .into_iter()
+        .filter(|&(section, name, _)| section == "Container" && name == key)
+        .map(|(_, _, value)| value)
+        .collect())
+}
+
+/// Each Podman health check run writes the libpod database on the SD card, so systemd supervises app containers instead.
+fn validate_supervision(document: &str) -> Result<()> {
+    let assignments = assignments(document)?;
+    let health: Vec<_> = assignments
+        .iter()
+        .filter(|&&(section, name, _)| section == "Container" && name.starts_with("Health"))
+        .map(|&(_, name, value)| (name, value))
+        .collect();
     ensure!(
-        digits.is_empty() && total > 0,
-        "invalid duration {duration}"
+        health == [("HealthCmd", "none")],
+        "declare only HealthCmd=none, because each Podman health check writes its database to the SD card"
     );
-    Ok(total)
+    ensure!(
+        !assignments.contains(&("Container", "Notify", "healthy")),
+        "Notify=healthy waits for a Podman health check"
+    );
+    let restart = assignments
+        .iter()
+        .filter(|&&(section, name, _)| section == "Service" && name == "Restart")
+        .map(|&(_, _, value)| value)
+        .next_back();
+    ensure!(
+        matches!(restart, Some("on-failure" | "always")),
+        "systemd must restart the container after it fails"
+    );
+    Ok(())
+}
+
+fn validate_app_supervision(root: &Path) -> Result<usize> {
+    let mut pending = vec![root.join("apps")];
+    let mut checked = 0;
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "container")
+            {
+                validate_supervision(&fs::read_to_string(&path)?)
+                    .with_context(|| path.display().to_string())?;
+                checked += 1;
+            }
+        }
+    }
+    Ok(checked)
 }
 
 fn validate_container(document: &str) -> Result<()> {
     const SHA256_HEX_LENGTH: usize = 64;
-    const SLOWEST_ROUTINE_HEALTH_WRITE: u64 = 300;
     const PUBLISHED_PORT_FIELDS: usize = 3;
     const LOOPBACK_HOST: &str = "127.0.0.1";
     let images = values(document, "Image")?;
@@ -126,17 +154,6 @@ fn validate_container(document: &str) -> Result<()> {
         ensure!(
             values(document, name)? == [required],
             "invalid container boundary: {name}"
-        );
-    }
-    if !values(document, "HealthCmd")?.is_empty() {
-        let intervals = values(document, "HealthInterval")?;
-        ensure!(
-            intervals.len() == 1,
-            "a health check needs one HealthInterval"
-        );
-        ensure!(
-            seconds(intervals[0])? >= SLOWEST_ROUTINE_HEALTH_WRITE,
-            "each health check writes to the SD card, so run it at most every five minutes"
         );
     }
     Ok(())
@@ -241,6 +258,7 @@ fn check(root: &Path) -> Result<()> {
     validate_container(&fs::read_to_string(
         root.join("apps/quadlet/excalidraw.container"),
     )?)?;
+    validate_app_supervision(root)?;
     let path = root.join("apps/monitoring");
     validate_documents(
         &fs::read_to_string(path.join("beszel.container"))?,
@@ -255,7 +273,9 @@ fn check(root: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{OperationLock, validate_container, validate_documents};
+    use super::{
+        OperationLock, validate_app_supervision, validate_documents, validate_supervision,
+    };
     use anyhow::{Context, Result};
     use serde_json::{Value, json};
     use std::fs;
@@ -403,34 +423,59 @@ mod tests {
         );
     }
 
-    fn checked(interval: &str) -> String {
+    fn supervised(health: &str) -> String {
         format!(
-            "{}HealthCmd=/bin/true\n{interval}",
+            "{}{health}[Service]\nRestart=on-failure\n",
             container(&pinned(), "127.0.0.1:8097:8080")
         )
     }
 
     #[test]
-    fn refuses_health_checks_more_often_than_every_five_minutes() {
-        for interval in [
+    fn refuses_containers_that_keep_a_podman_health_check() {
+        for health in [
             "",
-            "HealthInterval=30s\n",
-            "HealthInterval=4m59s\n",
-            "HealthInterval=300ms\n",
-            "HealthInterval=5m\nHealthInterval=30s\n",
+            "HealthCmd=/bin/true\n",
+            "HealthCmd=none\nHealthInterval=5m\n",
+            "HealthCmd=none\nHealthCmd=/bin/true\n",
+            "HealthCmd=/bin/true\nHealthCmd=none\n",
+            "HealthCmd=none\nHealthOnFailure=kill\n",
+            "HealthCmd=none\nHealthStartupCmd=/bin/true\n",
+            "HealthCmd=none\nNotify=healthy\n",
         ] {
             assert!(
-                validate_container(&checked(interval)).is_err(),
-                "accepted {interval:?}"
+                validate_supervision(&supervised(health)).is_err(),
+                "accepted {health:?}"
             );
         }
     }
 
     #[test]
-    fn accepts_health_checks_every_five_minutes_or_less_often() -> Result<()> {
-        for interval in ["5m", "300s", "1h"] {
-            validate_container(&checked(&format!("HealthInterval={interval}\n")))?;
-        }
+    fn refuses_containers_that_systemd_does_not_restart() {
+        let unrestarted = format!(
+            "{}HealthCmd=none\n",
+            container(&pinned(), "127.0.0.1:8097:8080")
+        );
+        assert!(validate_supervision(&unrestarted).is_err());
+        assert!(
+            validate_supervision(&unrestarted.replace(
+                "HealthCmd=none\n",
+                "HealthCmd=none\n[Service]\nRestart=no\n"
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn accepts_containers_that_disable_health_checks_and_restart_on_failure() -> Result<()> {
+        validate_supervision(&supervised("HealthCmd=none\n"))?;
+        validate_supervision(&supervised("HealthCmd=none\nNotify=true\n"))
+    }
+
+    #[test]
+    fn every_app_container_disables_podman_health_checks() -> Result<()> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let checked = validate_app_supervision(&root)?;
+        assert!(checked >= 5, "checked only {checked} app containers");
         Ok(())
     }
 

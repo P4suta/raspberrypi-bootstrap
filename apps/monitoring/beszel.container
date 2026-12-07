@@ -17,6 +17,7 @@ ReadOnly=true
 DropCapability=all
 NoNewPrivileges=true
 Tmpfs=/tmp:rw,nodev,nosuid,noexec,size=32m,mode=1777
+HealthCmd=none
 
 [Service]
 Restart=on-failure
