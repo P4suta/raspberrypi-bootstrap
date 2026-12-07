@@ -51,6 +51,22 @@ owner = "root"
 group = "root"
 mode = "0644"
 
+[bootstrap.files."/etc/systemd/system/wired-network-recovery.service"]
+os = "linux"
+source = "config/network/wired-network-recovery.service"
+owner = "root"
+group = "root"
+mode = "0644"
+notify = ["wired-network-recovery.timer"]
+
+[bootstrap.files."/etc/systemd/system/wired-network-recovery.timer"]
+os = "linux"
+source = "config/network/wired-network-recovery.timer"
+owner = "root"
+group = "root"
+mode = "0644"
+notify = ["wired-network-recovery.timer"]
+
 [bootstrap.services.iwd]
 state = "stopped"
 enabled = false
@@ -66,5 +82,9 @@ state = "running"
 enabled = true
 
 [bootstrap.services.tailscaled]
+state = "running"
+enabled = true
+
+[bootstrap.services."wired-network-recovery.timer"]
 state = "running"
 enabled = true

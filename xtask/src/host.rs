@@ -8,7 +8,7 @@ mod native;
 mod portal;
 mod source;
 pub(crate) use native::{agent_migrate, agent_restore};
-pub(crate) use native::{apply, bootline, check, plan, recover, restore};
+pub(crate) use native::{apply, bootline, check, plan, recover, replace, restore, try_lock};
 pub(crate) use native::{apps_check, apps_restart, monitoring_check};
 pub(crate) use portal::render_file as render_portal;
 pub(crate) use source::{stage, verify};

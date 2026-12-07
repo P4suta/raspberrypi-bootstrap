@@ -156,6 +156,7 @@ MISE_ENV=arm64 mise exec just@1.59.0 -- just apply
 
 The apply command manages native packages, system files, services, and pinned tools through [mise bootstrap](https://mise.jdx.dev/bootstrap.html).
 It enables SSH, Tailscale and BlueZ and keeps Wi-Fi off.
+It also enables the [wired network recovery](operations.md#wired-network-recovery) timer, which acts only after you install the maintenance helper on an image whose networkd configures `eth0`.
 Native packages follow the device's operating system repositories, while Rust and just have exact version pins.
 Each platform profile declares the [official Tailscale package repository](https://pkgs.tailscale.com/stable/) and its signing key fingerprint.
 Run the preview again after applying to inspect the resulting state.
