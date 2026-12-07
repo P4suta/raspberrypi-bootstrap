@@ -32,5 +32,5 @@ A process that stops responding without exiting stays undetected until its app s
 
 ## Confirmation
 
-After deployment, Podman reports no health check and the journal shows no `health_status` events.
-The `apps` user manager's write rate drops by the checks' share.
+After deployment, Podman reports no health check and records no `health_status` events.
+The `apps` user manager runs no transient health timer for an app container.
