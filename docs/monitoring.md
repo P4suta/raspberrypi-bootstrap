@@ -129,27 +129,18 @@ Avoid simultaneous writers to either hub data directory.
 The hub keeps its data in memory and saves a snapshot to `/var/lib/apps/state/monitoring-beszel` every six hours and at shutdown.
 Stopping `app-state@monitoring-beszel.service` stops the hub, saves its state, and releases the memory copy.
 A failed save keeps the memory copy, which the next start prefers over any snapshot.
-Run these commands one at a time as `apps`, and continue past the check only when it succeeds.
-The check confirms that the stop released the memory copy, so the snapshot holds the newest data.
-Each backup gets a new dated archive, and the hub starts again even when the backup fails.
+Use the snapshot only after the stop, when `$XDG_RUNTIME_DIR/state/monitoring-beszel` no longer exists.
+Run each step as `apps` inside `podman unshare`, because container users own the snapshot's files, and continue only when the step succeeds.
 
-```sh
-systemctl --user stop app-state@monitoring-beszel.service
-test ! -e "$XDG_RUNTIME_DIR/state/monitoring-beszel"
-podman unshare tar --create --file ~/backups/beszel-state-"$(date +%Y%m%d-%H%M%S)".tar --directory ~/state monitoring-beszel
-systemctl --user start monitoring-beszel.service
-```
+To back up, archive `~/state/monitoring-beszel` under a temporary name in `~/backups`.
+Give the archive a new dated name only when `tar` succeeds, so a new archive never replaces an earlier one.
 
-To restore an archive, stop the state unit, move the snapshot to a dated backup, and unpack the archive in its place.
-If the unpacking fails, move the dated backup back to `~/state/monitoring-beszel` inside `podman unshare` before starting the hub.
+To restore, unpack the archive into a new empty directory under `~/state`, and confirm that it holds `monitoring-beszel/current`.
+Remove that directory when the unpacking or the check fails.
+Then move the snapshot to a new dated name in `~/backups`, and move the unpacked `monitoring-beszel` into its place.
+If `~/state/monitoring-beszel` is missing after an interrupted swap, move the replaced snapshot or the unpacked copy back to that path before starting the hub.
 
-```sh
-systemctl --user stop app-state@monitoring-beszel.service
-test ! -e "$XDG_RUNTIME_DIR/state/monitoring-beszel"
-podman unshare mv ~/state/monitoring-beszel ~/backups/beszel-state-replaced-"$(date +%Y%m%d-%H%M%S)"
-podman unshare tar --extract --file ~/backups/beszel-state-DATE.tar --directory ~/state
-systemctl --user start monitoring-beszel.service
-```
+Start `monitoring-beszel.service` afterward even when a step fails, so the hub runs on the snapshot in place.
 
 ## NAS retirement
 
