@@ -131,22 +131,29 @@ Stopping `app-state@monitoring-beszel.service` stops the hub, saves its state, a
 A failed save keeps the memory copy, which the next start prefers over any snapshot.
 Continue only after the stop removes the memory copy, so the archive holds the newest data and the next start reads a restored archive.
 Run these commands as `apps` to archive the saved snapshot and start the hub again.
+The archive replaces the earlier one only after `tar` succeeds, and the hub starts even when the backup fails.
 
 ```sh
 systemctl --user stop app-state@monitoring-beszel.service
 test ! -e "$XDG_RUNTIME_DIR/state/monitoring-beszel" &&
-  podman unshare tar --create --file ~/backups/beszel-state.tar --directory ~/state monitoring-beszel &&
-  systemctl --user start monitoring-beszel.service
+  podman unshare tar --create --file ~/backups/beszel-state.tar.partial --directory ~/state monitoring-beszel &&
+  mv ~/backups/beszel-state.tar.partial ~/backups/beszel-state.tar
+systemctl --user start monitoring-beszel.service
 ```
 
-To restore an archive, stop the state unit, replace the snapshot, and start the hub, which loads the restored snapshot into memory.
+To restore an archive, stop the state unit, unpack the archive beside the snapshot, and swap them.
+The replaced snapshot stays in `~/backups/beszel-state-replaced`, and the hub loads whichever snapshot is in place when it starts.
 
 ```sh
 systemctl --user stop app-state@monitoring-beszel.service
 test ! -e "$XDG_RUNTIME_DIR/state/monitoring-beszel" &&
-  podman unshare rm -r ~/state/monitoring-beszel &&
-  podman unshare tar --extract --file ~/backups/beszel-state.tar --directory ~/state &&
-  systemctl --user start monitoring-beszel.service
+  podman unshare mkdir ~/state/.archive &&
+  podman unshare tar --extract --file ~/backups/beszel-state.tar --directory ~/state/.archive &&
+  podman unshare test -d ~/state/.archive/monitoring-beszel/current &&
+  podman unshare mv ~/state/monitoring-beszel ~/backups/beszel-state-replaced &&
+  podman unshare mv ~/state/.archive/monitoring-beszel ~/state/monitoring-beszel &&
+  podman unshare rmdir ~/state/.archive
+systemctl --user start monitoring-beszel.service
 ```
 
 ## NAS retirement
