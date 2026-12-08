@@ -129,30 +129,25 @@ Avoid simultaneous writers to either hub data directory.
 The hub keeps its data in memory and saves a snapshot to `/var/lib/apps/state/monitoring-beszel` every six hours and at shutdown.
 Stopping `app-state@monitoring-beszel.service` stops the hub, saves its state, and releases the memory copy.
 A failed save keeps the memory copy, which the next start prefers over any snapshot.
-Continue only after the stop removes the memory copy, so the archive holds the newest data and the next start reads a restored archive.
-Run these commands as `apps` to archive the saved snapshot and start the hub again.
-The archive replaces the earlier one only after `tar` succeeds, and the hub starts even when the backup fails.
+Run these commands one at a time as `apps`, and continue past the check only when it succeeds.
+The check confirms that the stop released the memory copy, so the snapshot holds the newest data.
+Each backup gets a new dated archive, and the hub starts again even when the backup fails.
 
 ```sh
 systemctl --user stop app-state@monitoring-beszel.service
-test ! -e "$XDG_RUNTIME_DIR/state/monitoring-beszel" &&
-  podman unshare tar --create --file ~/backups/beszel-state.tar.partial --directory ~/state monitoring-beszel &&
-  mv ~/backups/beszel-state.tar.partial ~/backups/beszel-state.tar
+test ! -e "$XDG_RUNTIME_DIR/state/monitoring-beszel"
+podman unshare tar --create --file ~/backups/beszel-state-"$(date +%Y%m%d-%H%M%S)".tar --directory ~/state monitoring-beszel
 systemctl --user start monitoring-beszel.service
 ```
 
-To restore an archive, stop the state unit, unpack the archive beside the snapshot, and swap them.
-The replaced snapshot stays in `~/backups/beszel-state-replaced`, and the hub loads whichever snapshot is in place when it starts.
+To restore an archive, stop the state unit, move the snapshot to a dated backup, and unpack the archive in its place.
+If the unpacking fails, move the dated backup back to `~/state/monitoring-beszel` inside `podman unshare` before starting the hub.
 
 ```sh
 systemctl --user stop app-state@monitoring-beszel.service
-test ! -e "$XDG_RUNTIME_DIR/state/monitoring-beszel" &&
-  podman unshare mkdir ~/state/.archive &&
-  podman unshare tar --extract --file ~/backups/beszel-state.tar --directory ~/state/.archive &&
-  podman unshare test -d ~/state/.archive/monitoring-beszel/current &&
-  podman unshare mv ~/state/monitoring-beszel ~/backups/beszel-state-replaced &&
-  podman unshare mv ~/state/.archive/monitoring-beszel ~/state/monitoring-beszel &&
-  podman unshare rmdir ~/state/.archive
+test ! -e "$XDG_RUNTIME_DIR/state/monitoring-beszel"
+podman unshare mv ~/state/monitoring-beszel ~/backups/beszel-state-replaced-"$(date +%Y%m%d-%H%M%S)"
+podman unshare tar --extract --file ~/backups/beszel-state-DATE.tar --directory ~/state
 systemctl --user start monitoring-beszel.service
 ```
 

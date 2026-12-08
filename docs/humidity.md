@@ -66,8 +66,8 @@ Open the private HTTPS address on a phone connected to the tailnet.
 Stop `app-state@humidity-monitor.service` as `apps` before replacing the receiver image.
 The stop ends the receiver and saves its data to `/var/lib/apps/state/humidity-monitor`, and a [state checkpoint](operations.md#journal-and-app-state-in-memory) can no longer start the old receiver.
 Starting the receiver loads the saved data into memory again.
-A failed save keeps the data in memory, so replace the image only after the stop removes the memory copy and the snapshot holds the newest data.
-The receiver starts again even when the check or the image load fails, and then it runs the image it had.
+A failed save keeps the data in memory, so run the commands one at a time and load the image only when the check succeeds.
+Start the receiver in either case, and treat a failed check or load as a failed upgrade that left the earlier image running.
 Make room for both database files in memory and in the snapshot.
 On startup the new receiver imports `/data/readings.sqlite` into `/data/readings.redb` and retains the original file.
 
@@ -81,8 +81,8 @@ If the container is absent because a candidate failed to start, roll back before
 ```sh
 podman tag "$(podman container inspect --format '{{.Image}}' humidity-monitor)" localhost/humidity-monitor:previous
 systemctl --user stop app-state@humidity-monitor.service
-test ! -e "$XDG_RUNTIME_DIR/state/humidity-monitor" &&
-  podman load --input /private/path/receiver.tar
+test ! -e "$XDG_RUNTIME_DIR/state/humidity-monitor"
+podman load --input /private/path/receiver.tar
 systemctl --user start humidity-monitor.service
 ```
 
