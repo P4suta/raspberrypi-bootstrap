@@ -2,6 +2,8 @@
 Description=Private Beszel metrics hub
 Wants=network-online.target
 After=network-online.target
+Requires=app-state@monitoring-beszel.service
+After=app-state@monitoring-beszel.service
 ConditionPathExists=%h/.config/monitoring/hub.env
 
 [Container]
@@ -10,7 +12,7 @@ Image=docker.io/henrygd/beszel@sha256:b0be90bd4aee2993fde763032a5098ce4386fba43c
 ContainerName=monitoring-beszel
 Network=monitoring.network
 PublishPort=127.0.0.1:8090:8090
-Volume=beszel.volume:/beszel_data:U
+Volume=%t/state/monitoring-beszel:/beszel_data:U
 EnvironmentFile=%h/.config/monitoring/hub.env
 User=10001:10001
 ReadOnly=true

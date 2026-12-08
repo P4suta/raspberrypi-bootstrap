@@ -83,6 +83,43 @@ group = "root"
 mode = "0644"
 notify = ["wired-network-recovery.timer"]
 
+[bootstrap.directories."/etc/systemd/journald.conf.d"]
+os = "linux"
+owner = "root"
+group = "root"
+mode = "0755"
+
+[bootstrap.files."/etc/systemd/journald.conf.d/50-runtime-size.conf"]
+os = "linux"
+source = "config/journal/runtime-size.conf"
+owner = "root"
+group = "root"
+mode = "0644"
+
+[bootstrap.files."/etc/systemd/system/journal-in-memory.service"]
+os = "linux"
+source = "config/journal/journal-in-memory.service"
+owner = "root"
+group = "root"
+mode = "0644"
+notify = ["journal-in-memory.service"]
+
+[bootstrap.files."/etc/systemd/system/journal-checkpoint.service"]
+os = "linux"
+source = "config/journal/journal-checkpoint.service"
+owner = "root"
+group = "root"
+mode = "0644"
+notify = ["journal-checkpoint.timer"]
+
+[bootstrap.files."/etc/systemd/system/journal-checkpoint.timer"]
+os = "linux"
+source = "config/journal/journal-checkpoint.timer"
+owner = "root"
+group = "root"
+mode = "0644"
+notify = ["journal-checkpoint.timer"]
+
 [bootstrap.services.iwd]
 state = "stopped"
 enabled = false
@@ -102,5 +139,13 @@ state = "running"
 enabled = true
 
 [bootstrap.services."wired-network-recovery.timer"]
+state = "running"
+enabled = true
+
+[bootstrap.services."journal-in-memory.service"]
+state = "running"
+enabled = true
+
+[bootstrap.services."journal-checkpoint.timer"]
 state = "running"
 enabled = true

@@ -1,0 +1,7 @@
+[Unit]
+Description=Save %i state every six hours
+PartOf=app-state@%i.service
+
+[Timer]
+OnActiveSec=6h
+OnUnitActiveSec=6h

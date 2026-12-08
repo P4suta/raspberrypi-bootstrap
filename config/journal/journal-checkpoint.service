@@ -1,0 +1,11 @@
+[Unit]
+Description=Save the in-memory journal to the SD card
+Documentation=man:journalctl(1)
+Requisite=journal-in-memory.service
+After=journal-in-memory.service
+RequiresMountsFor=/var/log/journal
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/journalctl --flush
+ExecStart=/usr/bin/journalctl --relinquish-var

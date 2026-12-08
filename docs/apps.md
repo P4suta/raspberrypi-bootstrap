@@ -18,6 +18,7 @@ raspberrypi-maintenance apps-restart agent
 
 App binaries stay in pinned container images.
 Give each persistent app its own data volume and backup contract.
+An app whose data changes every minute keeps it in memory between six-hour checkpoints, as [Pi maintenance](operations.md#journal-and-app-state-in-memory) describes.
 Keep credentials and destination details outside source control.
 Prepare static builds on the Mac and deploy them through the [site profile](sites.md).
 

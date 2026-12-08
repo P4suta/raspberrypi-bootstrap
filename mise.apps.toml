@@ -59,6 +59,40 @@ owner = "apps"
 group = "apps"
 mode = "0700"
 
+[bootstrap.files."/var/lib/apps/.config/systemd/user/app-state@.service"]
+os = "linux"
+source = "apps/state/app-state@.service"
+owner = "apps"
+group = "apps"
+mode = "0644"
+
+[bootstrap.files."/var/lib/apps/.config/systemd/user/app-state-checkpoint@.service"]
+os = "linux"
+source = "apps/state/app-state-checkpoint@.service"
+owner = "apps"
+group = "apps"
+mode = "0644"
+
+[bootstrap.files."/var/lib/apps/.config/systemd/user/app-state-checkpoint@.timer"]
+os = "linux"
+source = "apps/state/app-state-checkpoint@.timer"
+owner = "apps"
+group = "apps"
+mode = "0644"
+
+[bootstrap.files."/var/lib/apps/.config/systemd/user/app-state-alert@.service"]
+os = "linux"
+source = "apps/state/app-state-alert@.service"
+owner = "apps"
+group = "apps"
+mode = "0644"
+
+[bootstrap.directories."/var/lib/apps/state"]
+os = "linux"
+owner = "apps"
+group = "apps"
+mode = "0700"
+
 [bootstrap.directories."/var/lib/apps/backups"]
 os = "linux"
 owner = "apps"

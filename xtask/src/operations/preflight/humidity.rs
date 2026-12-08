@@ -1,6 +1,6 @@
 use super::{
-    MACHINE, MISE_SHA256, app, app_command, command, copy, destination_directory, orb,
-    validate_workspace, verify_tool,
+    HELPER, MACHINE, MISE_SHA256, active, app, app_command, command, copy, destination_directory,
+    orb, validate_workspace, verify_tool,
 };
 use anyhow::{Context, Result, ensure};
 use std::{fs, path::Path};
@@ -192,8 +192,20 @@ pub(super) fn install() -> Result<()> {
         create.wait()?.success(),
         "install the rehearsal publisher token"
     );
-    command(EXERCISE, &["shorten-timers"])?;
+    command("install", &["-m", "755", MAINTENANCE, HELPER])?;
+    // A receiver that still runs from its data directory must stop before its state moves.
+    if active("humidity-monitor.service")? {
+        app(&["systemctl", "--user", "stop", "humidity-monitor.service"])?;
+    }
+    app(&[HELPER, "state-init", "humidity-monitor"])?;
     app(&["systemctl", "--user", "daemon-reload"])?;
+    app(&[
+        "systemctl",
+        "--user",
+        "start",
+        "app-state@humidity-monitor.service",
+    ])?;
+    command(EXERCISE, &["shorten-timers"])?;
     app(&["systemctl", "--user", "restart", "monitoring-ntfy.service"])?;
     app(&["systemctl", "--user", "restart", "humidity-monitor.service"])?;
     app(&[

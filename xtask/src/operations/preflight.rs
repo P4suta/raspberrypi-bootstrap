@@ -22,6 +22,8 @@ const SYSTEM: &str = "Preflight Linux";
 const HUB: &str = "http://127.0.0.1:8090/";
 const NTFY: &str = "http://127.0.0.1:8081/";
 const MACHINE: &str = "pi-operations-preflight";
+const HELPER: &str = "/usr/local/bin/raspberrypi-maintenance";
+const BESZEL_STATE: &str = "app-state@monitoring-beszel.service";
 pub(crate) mod humidity;
 const MISE_SHA256: &str = "ae1151a87d70146119f68f7378001a12f09d2a38853087ed6139b7527a55f148";
 const AGENT_SHA256: &str = "bd6eed7a98493e0900c3398177552a53809546733ea69a8ad200e2cf4c7b677c";
@@ -365,6 +367,7 @@ fn app_command(arguments: &[&str]) -> Result<Command> {
             "--",
             "env",
             "--chdir=/var/lib/apps",
+            "HOME=/var/lib/apps",
             &runtime,
             &bus,
         ])
@@ -452,6 +455,20 @@ fn prepare() -> Result<()> {
         crate::host::agent_migrate(
             &Path::new(ROOT).join(format!("initial-agent-{}", random_text(16)?)),
         )?;
+    }
+    command(
+        "install",
+        &[
+            "-m",
+            "755",
+            "/workspace/source/target/debug/raspberrypi-maintenance",
+            HELPER,
+        ],
+    )?;
+    app(&[HELPER, "state-init", "monitoring-beszel"])?;
+    // A hub that still runs from its volume must stop before its state moves, so the first start copies quiescent data.
+    if active("monitoring-beszel.service")? {
+        app(&["systemctl", "--user", "stop", "monitoring-beszel.service"])?;
     }
     app(&["systemctl", "--user", "daemon-reload"])?;
     app(&[
@@ -659,27 +676,11 @@ fn operations() -> Result<()> {
         );
     }
     wait_up(&session()?)?;
-    command(
-        "install",
-        &[
-            "-m",
-            "755",
-            "/workspace/source/target/debug/raspberrypi-maintenance",
-            "/usr/local/bin/raspberrypi-maintenance",
-        ],
-    )?;
-    app(&["/usr/local/bin/raspberrypi-maintenance", "apps-check"])?;
-    app(&["/usr/local/bin/raspberrypi-maintenance", "monitoring-check"])?;
-    app(&[
-        "/usr/local/bin/raspberrypi-maintenance",
-        "apps-restart",
-        "agent",
-    ])?;
+    app(&[HELPER, "apps-check"])?;
+    app(&[HELPER, "monitoring-check"])?;
+    app(&[HELPER, "apps-restart", "agent"])?;
     ensure!(
-        !Command::new("/usr/local/bin/raspberrypi-maintenance")
-            .arg("apps-check")
-            .status()?
-            .success(),
+        !Command::new(HELPER).arg("apps-check").status()?.success(),
         "administrator context must not impersonate a daily operation check"
     );
     println!(
@@ -1214,42 +1215,84 @@ fn resumed() -> Result<()> {
     Ok(())
 }
 
+fn active(unit: &str) -> Result<bool> {
+    Ok(
+        app_command(&["systemctl", "--user", "is-active", "--quiet", unit])?
+            .status()?
+            .success(),
+    )
+}
+
 fn restore() -> Result<()> {
+    const SNAPSHOT: &str = "/var/lib/apps/state/monitoring-beszel";
+    const ARCHIVE: &str = "/var/lib/apps/backups/preflight-beszel.tar";
     let initial = session()?;
     wait_up(&initial)?;
-    let previous = snapshot(&initial)?;
-    app(&["systemctl", "--user", "stop", "monitoring-agent.service"])?;
-    app(&["systemctl", "--user", "stop", "monitoring-beszel.service"])?;
-    let mount = app_output(&[
-        "podman",
-        "volume",
-        "inspect",
-        "--format",
-        "{{.Mountpoint}}",
-        "monitoring-beszel",
+    app(&[
+        "systemctl",
+        "--user",
+        "start",
+        "app-state-checkpoint@monitoring-beszel.service",
     ])?;
     ensure!(
-        mount == "/var/lib/apps/.local/share/containers/storage/volumes/monitoring-beszel/_data",
-        "unexpected fixture volume location"
+        active("monitoring-beszel.service")?,
+        "a checkpoint must start the hub again"
     );
-    app(&["podman", "unshare", "chown", "-R", "501:20", &mount])?;
+    let checkpointed = session()?;
+    wait_up(&checkpointed)?;
+    let previous = snapshot(&checkpointed)?;
+    app(&["systemctl", "--user", "stop", "monitoring-agent.service"])?;
+    app(&["systemctl", "--user", "stop", BESZEL_STATE])?;
+    ensure!(
+        !active("monitoring-beszel.service")?,
+        "stopping the state unit must stop the hub first"
+    );
     app(&[
         "podman",
-        "volume",
-        "export",
-        "--output",
-        "/var/lib/apps/backups/preflight-beszel.tar",
+        "unshare",
+        "tar",
+        "--create",
+        "--file",
+        ARCHIVE,
+        "--directory",
+        "/var/lib/apps/state",
         "monitoring-beszel",
     ])?;
-    app(&["podman", "volume", "rm", "monitoring-beszel"])?;
-    app(&["podman", "volume", "create", "monitoring-beszel"])?;
+    if app_command(&["podman", "volume", "exists", "monitoring-beszel"])?
+        .status()?
+        .success()
+    {
+        app(&["podman", "volume", "rm", "monitoring-beszel"])?;
+    }
+    app(&["podman", "unshare", "rm", "-r", SNAPSHOT])?;
+    let earlier = messages()?
+        .iter()
+        .map(|item| string(item, "id").map(str::to_owned))
+        .collect::<Result<BTreeSet<_>>>()?;
+    ensure!(
+        !app_command(&["systemctl", "--user", "start", "monitoring-beszel.service"])?
+            .status()?
+            .success(),
+        "a hub without a snapshot or earlier data must not start empty"
+    );
+    wait_notification(&earlier, "monitoring-beszel state not saved or restored")?;
+    app(&[HELPER, "state-init", "monitoring-beszel"])?;
+    ensure!(
+        Path::new(SNAPSHOT).join("current").is_dir(),
+        "initialization must create an empty snapshot"
+    );
+    app(&["podman", "unshare", "rm", "-r", SNAPSHOT])?;
     app(&[
         "podman",
-        "volume",
-        "import",
-        "monitoring-beszel",
-        "/var/lib/apps/backups/preflight-beszel.tar",
+        "unshare",
+        "tar",
+        "--extract",
+        "--file",
+        ARCHIVE,
+        "--directory",
+        "/var/lib/apps/state",
     ])?;
+    app(&["systemctl", "--user", "reset-failed"])?;
     app(&["systemctl", "--user", "start", "monitoring-beszel.service"])?;
     app(&["systemctl", "--user", "start", "monitoring-agent.service"])?;
     let restored = session()?;
@@ -1257,7 +1300,7 @@ fn restore() -> Result<()> {
     let actual = snapshot(&restored)?;
     assert_snapshot(&previous, &actual)?;
     println!(
-        "Stopped-volume export and import preserved the hub key, account, system identity, and recorded statistics"
+        "A checkpoint kept the hub running, a hub without data refused to start and reported it, and a restored snapshot archive preserved the hub key, account, system identity, and recorded statistics"
     );
     Ok(())
 }

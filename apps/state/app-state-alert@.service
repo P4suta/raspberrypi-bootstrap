@@ -1,0 +1,9 @@
+[Unit]
+Description=Report a failed %i state save or restore
+Wants=monitoring-ntfy.service
+After=monitoring-ntfy.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/raspberrypi-maintenance state-alert %i
+TimeoutStartSec=1min

@@ -1,0 +1,12 @@
+[Unit]
+Description=Save %i state to the SD card
+Requisite=app-state@%i.service
+After=app-state@%i.service
+OnFailure=app-state-alert@%i.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --user stop %i.service
+ExecStart=/usr/local/bin/raspberrypi-maintenance state-save %i
+ExecStopPost=/usr/bin/systemctl --user start --job-mode=fail %i.service
+TimeoutStartSec=5min

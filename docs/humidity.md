@@ -45,9 +45,11 @@ On the Pi, install the generated `runtime/ntfy.env` in `~apps/.config/monitoring
 Set both files to mode 0600 with user and group `apps`.
 Pass the generated `runtime/humidity-ntfy-token` to the rootless secret store using a private input file.
 Run the following commands as `apps` for the first installation.
+The receiver keeps its data in memory between checkpoints, and `state-init` gives a new host an empty snapshot.
 
 ```sh
 podman secret create humidity-ntfy-token /private/path/runtime/humidity-ntfy-token
+raspberrypi-maintenance state-init humidity-monitor
 systemctl --user daemon-reload
 systemctl --user restart monitoring-ntfy.service
 systemctl --user start humidity-monitor.service
@@ -61,8 +63,12 @@ Open the private HTTPS address on a phone connected to the tailnet.
 
 ## Upgrade the receiver
 
-Stop `humidity-monitor.service` as `apps` before replacing the receiver image.
-Keep the data volume and make room for both database files.
+Stop `app-state@humidity-monitor.service` as `apps` before replacing the receiver image.
+The stop ends the receiver and saves its data to `/var/lib/apps/state/humidity-monitor`, and a [state checkpoint](operations.md#journal-and-app-state-in-memory) can no longer start the old receiver.
+Starting the receiver loads the saved data into memory again.
+A failed save keeps the data in memory, so run the commands one at a time and load the image only when the check succeeds.
+Start the receiver in either case, and treat a failed check or load as a failed upgrade that left the earlier image running.
+Make room for both database files in memory and in the snapshot.
 On startup the new receiver imports `/data/readings.sqlite` into `/data/readings.redb` and retains the original file.
 
 Keep the running receiver and one previous image under fixed tags.
@@ -74,7 +80,8 @@ If the container is absent because a candidate failed to start, roll back before
 
 ```sh
 podman tag "$(podman container inspect --format '{{.Image}}' humidity-monitor)" localhost/humidity-monitor:previous
-systemctl --user stop humidity-monitor.service
+systemctl --user stop app-state@humidity-monitor.service
+test ! -e "$XDG_RUNTIME_DIR/state/humidity-monitor"
 podman load --input /private/path/receiver.tar
 systemctl --user start humidity-monitor.service
 ```
@@ -83,7 +90,7 @@ Open the dashboard and check a fresh reception and a measurement from before the
 Then review the images that lost their last tag with `podman images --filter dangling=true` and remove them with `podman image prune --force`.
 The prune removes every untagged image in the `apps` store, including other apps' images.
 Roll back only to a receiver with the same storage format, because the receiver refuses a database whose format differs.
-To roll back, stop the service, run `podman tag localhost/humidity-monitor:previous localhost/humidity-monitor:installed`, and start the service.
+To roll back, stop `app-state@humidity-monitor.service`, run `podman tag localhost/humidity-monitor:previous localhost/humidity-monitor:installed`, and start the service.
 Avoid other tags on receiver images, so pruning removes every earlier image.
 
 ## Rehearse the deployment
