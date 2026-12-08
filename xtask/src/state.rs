@@ -7,7 +7,8 @@ use std::{
     os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Command,
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 mod units;
@@ -491,27 +492,54 @@ pub(crate) fn files(command: &str, app: &str, runtime: &Path, home: &Path) -> Re
 }
 
 /// Reports a failed restore or save through the private ntfy topic.
+/// Repeats an attempt until it succeeds or the next one would start after the deadline.
+fn persist<T>(
+    deadline: Instant,
+    pause: Duration,
+    mut attempt: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    loop {
+        match attempt() {
+            Ok(value) => return Ok(value),
+            Err(error) if Instant::now() + pause < deadline => {
+                eprintln!("Retrying after {error:#}");
+                thread::sleep(pause);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 pub(crate) fn alert(app: &str) -> Result<()> {
     let app = App::parse(app)?;
     let environment =
         fs::read_to_string(environment_path("HOME")?.join(".config/monitoring/ntfy.env"))
             .context("read the ntfy environment")?;
     let token = publisher_token(&environment)?;
-    reqwest::blocking::Client::builder()
+    let client = reqwest::blocking::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(30))
-        .build()?
-        .post(TOPIC)
-        .bearer_auth(token)
-        .header("Title", format!("{} state not saved or restored", app.name()))
-        .header("Priority", "high")
-        .header("Tags", "warning")
-        .body(format!(
-            "The Pi failed to save or restore {} state. Read the app-state@{0} and app-state-checkpoint@{0} journals.",
-            app.name()
-        ))
-        .send()?
-        .error_for_status()?;
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    // At boot ntfy's container can report active before it listens, and the unit allows one minute.
+    persist(
+        Instant::now() + Duration::from_secs(45),
+        Duration::from_secs(3),
+        || {
+            client
+                .post(TOPIC)
+                .bearer_auth(token)
+                .header("Title", format!("{} state not saved or restored", app.name()))
+                .header("Priority", "high")
+                .header("Tags", "warning")
+                .body(format!(
+                    "The Pi failed to save or restore {} state. Read the app-state@{0} and app-state-checkpoint@{0} journals.",
+                    app.name()
+                ))
+                .send()?
+                .error_for_status()?;
+            Ok(())
+        },
+    )?;
     println!("Reported the failed {} state operation", app.name());
     Ok(())
 }
@@ -520,13 +548,14 @@ pub(crate) fn alert(app: &str) -> Result<()> {
 mod tests {
     use super::{
         App, Found, Generation, Initialized, Origin, Places, app_stopped, initialize, origin,
-        publisher_token, restore, save, unload,
+        persist, publisher_token, restore, save, unload,
     };
     use anyhow::{Context, Result};
     use std::{
         fs,
         os::unix::fs::{PermissionsExt, symlink},
         path::{Path, PathBuf},
+        time::{Duration, Instant},
     };
 
     /// A private temporary directory that is removed when dropped.
@@ -969,5 +998,27 @@ mod tests {
             assert!(publisher_token(invalid).is_err(), "{invalid}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn an_alert_retries_until_ntfy_listens_and_keeps_the_last_error_at_the_deadline() {
+        let pause = Duration::ZERO;
+        let mut calls = 0;
+        let result = persist(Instant::now() + Duration::from_secs(5), pause, || {
+            calls += 1;
+            if calls < 3 {
+                anyhow::bail!("connection refused {calls}")
+            }
+            Ok(calls)
+        });
+        assert_eq!(result.ok(), Some(3));
+        let mut calls = 0;
+        let error = persist(Instant::now(), pause, || -> Result<()> {
+            calls += 1;
+            anyhow::bail!("connection refused {calls}")
+        })
+        .expect_err("a passed deadline must end the retries");
+        assert_eq!(calls, 1);
+        assert_eq!(error.to_string(), "connection refused 1");
     }
 }

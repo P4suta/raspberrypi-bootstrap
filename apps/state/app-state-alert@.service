@@ -1,5 +1,7 @@
 [Unit]
 Description=Report a failed %i state save or restore
+Wants=monitoring-ntfy.service
+After=monitoring-ntfy.service
 
 [Service]
 Type=oneshot

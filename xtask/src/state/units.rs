@@ -182,7 +182,11 @@ fn state(service: &str, checkpoint: &str, timer: &str, alert: &str) -> Result<()
     let timer = Unit::parse(timer)?;
     timer.period(&["OnActiveSec", "OnUnitActiveSec"])?;
     timer.requires_name("Unit", "PartOf", state)?;
-    Unit::parse(alert)?.commands("ExecStart", &[&format!("{HELPER} state-alert %i")])
+    let alert = Unit::parse(alert)?;
+    alert.commands("ExecStart", &[&format!("{HELPER} state-alert %i")])?;
+    // A restore can fail at boot, before ntfy starts.
+    alert.requires_name("Unit", "Wants", "monitoring-ntfy.service")?;
+    alert.requires_name("Unit", "After", "monitoring-ntfy.service")
 }
 
 fn container(app: App, document: &str) -> Result<()> {
@@ -373,8 +377,16 @@ mod tests {
                 "accepted:\n{timer}"
             );
         }
-        let alert = swap(ALERT, "state-alert %i", "state-save %i");
-        assert!(state(STATE, SAVE, PERIOD, &alert).is_err());
+        for alert in [
+            swap(ALERT, "state-alert %i", "state-save %i"),
+            swap(ALERT, "After=monitoring-ntfy.service\n", ""),
+            swap(ALERT, "Wants=monitoring-ntfy.service\n", ""),
+        ] {
+            assert!(
+                state(STATE, SAVE, PERIOD, &alert).is_err(),
+                "accepted:\n{alert}"
+            );
+        }
     }
 
     #[test]

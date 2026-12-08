@@ -231,7 +231,10 @@ The helper runs its file work inside `podman unshare`, because container users o
 
 `app-state-checkpoint@APP.timer` starts with the state unit and runs every six hours.
 The checkpoint stops the app, saves its state, and starts the app even when the save fails.
+It also starts an app that someone stopped alone, so stop `app-state@APP.service` to keep an app stopped.
+That stop ends the app, saves its state, and stops its checkpoint timer.
 A failed save or restore runs `app-state-alert@APP.service`, which publishes a warning to the private ntfy topic with the Beszel publisher's token.
+The warning waits for ntfy and retries for 45 seconds, because a restore can fail at boot before ntfy listens.
 Stop the apps before applying the profile for the first time, so the first start copies data that no process changes.
 
 ```sh
@@ -243,7 +246,9 @@ systemctl --user start app-state-checkpoint@monitoring-beszel.service
 ```
 
 Run the commands as `apps`.
-After the first verified start, remove the earlier copies with `podman volume rm monitoring-beszel` and `rm -r ~/humidity-monitor` as `apps`, so a lost snapshot can't fall back to stale data.
+Until the first save, the earlier copies are the only data on the SD card.
+After a checkpoint, confirm that `~/state/APP/current` holds the app's files, and only then remove the earlier copies with `podman volume rm monitoring-beszel` and `rm -r ~/humidity-monitor` as `apps`.
+The removal keeps a lost snapshot from falling back to stale data.
 
 To measure the SD card's daily writes, read the root file system's lifetime write counter at the start and end of a 24-hour window.
 The difference is the KiB written in that window.
