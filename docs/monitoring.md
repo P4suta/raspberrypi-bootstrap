@@ -128,10 +128,13 @@ Avoid simultaneous writers to either hub data directory.
 
 The hub keeps its data in memory and saves a snapshot to `/var/lib/apps/state/monitoring-beszel` every six hours and at shutdown.
 Stopping `app-state@monitoring-beszel.service` stops the hub, saves its state, and releases the memory copy.
+A failed save keeps the memory copy, which the next start prefers over any snapshot.
+Continue only after the stop removes the memory copy, so the archive holds the newest data and the next start reads a restored archive.
 Run these commands as `apps` to archive the saved snapshot and start the hub again.
 
 ```sh
 systemctl --user stop app-state@monitoring-beszel.service
+test ! -e "$XDG_RUNTIME_DIR/state/monitoring-beszel"
 podman unshare tar --create --file ~/backups/beszel-state.tar --directory ~/state monitoring-beszel
 systemctl --user start monitoring-beszel.service
 ```
@@ -140,6 +143,7 @@ To restore an archive, stop the state unit, replace the snapshot, and start the 
 
 ```sh
 systemctl --user stop app-state@monitoring-beszel.service
+test ! -e "$XDG_RUNTIME_DIR/state/monitoring-beszel"
 podman unshare rm -r ~/state/monitoring-beszel
 podman unshare tar --extract --file ~/backups/beszel-state.tar --directory ~/state
 systemctl --user start monitoring-beszel.service

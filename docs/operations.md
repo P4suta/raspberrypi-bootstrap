@@ -201,6 +201,8 @@ Each flush moves the entries into `/var/log/journal` with the usual retention an
 At shutdown, stopping `journal-in-memory.service` flushes the journal, and journald keeps writing to `/var` until power-off.
 The drop-in `/etc/systemd/journald.conf.d/50-runtime-size.conf` limits the runtime journal to 192 MiB.
 journald reads it at startup, so restart journald once after applying the profile.
+When the runtime journal reaches the limit before a checkpoint, journald removes its oldest entries.
+Compare `sudo du -sh /run/log/journal` with the limit shortly before a checkpoint, and raise the limit or shorten the period when it comes close.
 
 ```sh
 sudo systemctl restart systemd-journald.service
@@ -224,6 +226,8 @@ Each app requires `app-state@APP.service`, which runs `raspberrypi-maintenance s
 A restore keeps a copy already in memory, because a failed save leaves the newer data there.
 Otherwise it copies the newest snapshot from `/var/lib/apps/state/APP`.
 A save copies memory into `incoming`, syncs every file, renames the copy to `staged`, and then to `current`, keeping the replaced snapshot as `previous`.
+The save fails when the memory copy changes during the copy, so an app started meanwhile can't leave a mixed snapshot.
+A release moves the memory copy aside before removing it, so an interrupted removal never reaches the next restore.
 On the first start the restore copies the Podman volume `monitoring-beszel` or `/var/lib/apps/humidity-monitor` and leaves the original unchanged.
 A state unit without a snapshot or earlier data fails, so its app stays stopped.
 `raspberrypi-maintenance state-init APP` creates an empty snapshot for an app that has never stored data, and it changes nothing when data exists.
@@ -233,8 +237,11 @@ The helper runs its file work inside `podman unshare`, because container users o
 The checkpoint stops the app, saves its state, and starts the app even when the save fails.
 It also starts an app that someone stopped alone, so stop `app-state@APP.service` to keep an app stopped.
 That stop ends the app, saves its state, and stops its checkpoint timer.
+A checkpoint that runs during that stop doesn't start the app again, because its start refuses to replace the pending stop.
 A failed save or restore runs `app-state-alert@APP.service`, which publishes a warning to the private ntfy topic with the Beszel publisher's token.
 The warning waits for ntfy and retries for 45 seconds, because a restore can fail at boot before ntfy listens.
+Each save leaves `~/state/.APP.unsaved` until it finishes.
+A save that fails during shutdown can't send the warning, so the next restore sends it when it finds the mark.
 Stop the apps before applying the profile for the first time, so the first start copies data that no process changes.
 
 ```sh
@@ -249,6 +256,8 @@ Run the commands as `apps`.
 Until the first save, the earlier copies are the only data on the SD card.
 After a checkpoint, confirm that `~/state/APP/current` holds the app's files, and only then remove the earlier copies with `podman volume rm monitoring-beszel` and `rm -r ~/humidity-monitor` as `apps`.
 The removal keeps a lost snapshot from falling back to stale data.
+Reverting the profile mounts the earlier copies again, and they lack every change since the first start.
+Before reverting, stop both state units and copy each `~/state/APP/current` back into the volume or `~/humidity-monitor` inside `podman unshare`.
 
 To measure the SD card's daily writes, read the root file system's lifetime write counter at the start and end of a 24-hour window.
 The difference is the KiB written in that window.

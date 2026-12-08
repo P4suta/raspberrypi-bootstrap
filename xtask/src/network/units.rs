@@ -130,7 +130,7 @@ impl<'a> Unit<'a> {
 
 /// Whether an empty assignment to `assigned` clears the values of `key`.
 /// systemd v257 `config_parse_unit_deps` ignores an empty dependency, and `config_parse_timer` frees every timer.
-fn resets(section: &str, key: &str, assigned: &str) -> bool {
+pub(crate) fn resets(section: &str, key: &str, assigned: &str) -> bool {
     match section {
         "Unit" if DEPENDENCIES.contains(&key) => false,
         "Timer" if TIMERS.contains(&key) => TIMERS.contains(&assigned),
@@ -139,7 +139,7 @@ fn resets(section: &str, key: &str, assigned: &str) -> bool {
 }
 
 /// systemd's `parse_boolean`, or `None` for a value that `config_parse_bool` ignores.
-fn boolean(value: &str) -> Option<bool> {
+pub(crate) fn boolean(value: &str) -> Option<bool> {
     let spelled = |words: [&str; 6]| words.iter().any(|word| word.eq_ignore_ascii_case(value));
     if spelled(["1", "yes", "y", "true", "t", "on"]) {
         Some(true)

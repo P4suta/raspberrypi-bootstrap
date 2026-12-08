@@ -1,5 +1,5 @@
 use super::App;
-use crate::network::span;
+use crate::network::{boolean, resets, span};
 use anyhow::{Context, Result, ensure};
 use std::{fs, path::Path};
 
@@ -44,18 +44,31 @@ impl<'a> Unit<'a> {
         Ok(Self(crate::assignments(text)?))
     }
 
+    /// The effective list, where an empty assignment clears the values that systemd resets.
     fn values(&self, section: &str, key: &str) -> Vec<&'a str> {
         let mut values = Vec::new();
         for &(entry_section, entry_key, value) in &self.0 {
-            if entry_section == section && entry_key == key {
-                if value.is_empty() {
+            if entry_section != section {
+                continue;
+            }
+            if value.is_empty() {
+                if resets(section, key, entry_key) {
                     values.clear();
-                } else {
-                    values.push(value);
                 }
+            } else if entry_key == key {
+                values.push(value);
             }
         }
         values
+    }
+
+    /// The last assignment systemd accepts as a boolean, because it ignores the others.
+    fn flag(&self, section: &str, key: &str) -> Option<bool> {
+        self.0
+            .iter()
+            .rev()
+            .filter(|&&(entry_section, entry_key, _)| entry_section == section && entry_key == key)
+            .find_map(|&(_, _, value)| boolean(value))
     }
 
     fn value(&self, section: &str, key: &str) -> Option<&'a str> {
@@ -90,13 +103,7 @@ impl<'a> Unit<'a> {
             self.value("Service", "Type") == Some("oneshot"),
             "the service must be a oneshot run"
         );
-        let remain = self
-            .value("Service", "RemainAfterExit")
-            .is_some_and(|value| {
-                ["1", "yes", "y", "true", "t", "on"]
-                    .iter()
-                    .any(|word| word.eq_ignore_ascii_case(value))
-            });
+        let remain = self.flag("Service", "RemainAfterExit").unwrap_or(false);
         ensure!(remain == remains, "RemainAfterExit must be {remains}");
         Ok(())
     }
@@ -173,7 +180,7 @@ fn state(service: &str, checkpoint: &str, timer: &str, alert: &str) -> Result<()
     checkpoint
         .commands(
             "ExecStopPost",
-            &["/usr/bin/systemctl --user start %i.service"],
+            &["/usr/bin/systemctl --user start --job-mode=fail %i.service"],
         )
         .context("the app must start again even when the save fails")?;
     checkpoint.requires_name("Unit", "Requisite", state)?;
@@ -300,6 +307,11 @@ mod tests {
     #[test]
     fn rejects_a_journal_checkpoint_period_beyond_six_hours_or_a_missing_size_limit() {
         for timer in [
+            swap(
+                TIMER,
+                "OnUnitActiveSec=6h\n",
+                "OnUnitActiveSec=6h\nOnCalendar=\n",
+            ),
             swap(TIMER, "OnUnitActiveSec=6h", "OnUnitActiveSec=7h"),
             swap(TIMER, "OnUnitActiveSec=6h\n", ""),
             swap(TIMER, "OnBootSec=6h", "OnBootSec=1d"),
@@ -345,10 +357,17 @@ mod tests {
         for checkpoint in [
             swap(
                 SAVE,
-                "ExecStopPost=/usr/bin/systemctl --user start %i.service\n",
+                "ExecStopPost=/usr/bin/systemctl --user start --job-mode=fail %i.service\n",
                 "",
             ),
+            // A replacing start would cancel an explicit stop of the state unit.
+            swap(SAVE, " --job-mode=fail", ""),
             swap(SAVE, "ExecStopPost=", "ExecStart="),
+            swap(
+                SAVE,
+                "Type=oneshot\n",
+                "Type=oneshot\nRemainAfterExit=yes\nRemainAfterExit=\n",
+            ),
             swap(
                 SAVE,
                 "ExecStart=/usr/bin/systemctl --user stop %i.service\n",
@@ -368,6 +387,11 @@ mod tests {
             );
         }
         for timer in [
+            swap(
+                PERIOD,
+                "OnUnitActiveSec=6h\n",
+                "OnUnitActiveSec=6h\nOnCalendar=\n",
+            ),
             swap(PERIOD, "OnUnitActiveSec=6h", "OnUnitActiveSec=12h"),
             swap(PERIOD, "OnActiveSec=6h\n", ""),
             swap(PERIOD, "PartOf=app-state@%i.service\n", ""),

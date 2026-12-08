@@ -90,19 +90,26 @@ impl Generation {
 struct Places {
     memory: PathBuf,
     partial: PathBuf,
+    /// A released memory copy, moved aside so a partial removal is never restored.
+    discard: PathBuf,
     lock: PathBuf,
     snapshots: PathBuf,
+    /// Present on the SD card while the newest memory copy hasn't reached it.
+    unsaved: PathBuf,
     legacy: PathBuf,
 }
 
 impl Places {
     fn new(app: App, runtime: &Path, home: &Path) -> Self {
         let root = runtime.join("state");
+        let card = home.join("state");
         Self {
             memory: root.join(app.name()),
             partial: root.join(format!(".{}.partial", app.name())),
+            discard: root.join(format!(".{}.discard", app.name())),
             lock: root.join(format!(".{}.lock", app.name())),
-            snapshots: home.join("state").join(app.name()),
+            snapshots: card.join(app.name()),
+            unsaved: card.join(format!(".{}.unsaved", app.name())),
             legacy: app.legacy(home),
         }
     }
@@ -275,6 +282,54 @@ fn copy_tree(source: &Path, destination: &Path, durability: Durability) -> Resul
     Ok(())
 }
 
+/// An entry's path, inode, size, and modification and change times, which any write alters.
+type Entry = (PathBuf, u64, u64, [i64; 4]);
+
+fn manifest(root: &Path) -> Result<Vec<Entry>> {
+    let mut entries = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.is_dir() {
+            for entry in fs::read_dir(&path)? {
+                pending.push(entry?.path());
+            }
+        }
+        entries.push((
+            path,
+            metadata.ino(),
+            metadata.size(),
+            [
+                metadata.mtime(),
+                metadata.mtime_nsec(),
+                metadata.ctime(),
+                metadata.ctime_nsec(),
+            ],
+        ));
+    }
+    entries.sort();
+    Ok(entries)
+}
+
+/// Copies `source` and refuses the copy when anything under it changed meanwhile.
+/// A process that starts during a checkpoint would otherwise leave a copy mixed from two moments.
+fn copy_unchanged(
+    source: &Path,
+    destination: &Path,
+    durability: Durability,
+    meanwhile: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let before = manifest(source)?;
+    copy_tree(source, destination, durability)?;
+    meanwhile()?;
+    ensure!(
+        manifest(source)? == before,
+        "{} changed during the copy; keep its app stopped while saving",
+        source.display()
+    );
+    Ok(())
+}
+
 fn empty(path: &Path) -> Result<bool> {
     Ok(fs::read_dir(path)?.next().is_none())
 }
@@ -297,6 +352,7 @@ fn promote(places: &Places) -> Result<()> {
 
 fn restore(places: &Places) -> Result<Origin> {
     let _lock = lock(places)?;
+    remove_tree(&places.discard)?;
     let found = Found::inspect(places)?;
     let origin = origin(found).context(
         "no snapshot or earlier data exists; run state-init only for an app that has never stored data",
@@ -323,6 +379,13 @@ fn save_locked(places: &Places) -> Result<()> {
         "no state in memory to save; start the app's state unit first"
     );
     private_directories(&places.snapshots)?;
+    let card = places
+        .snapshots
+        .parent()
+        .context("snapshots have no parent")?;
+    // The mark outlives a save that fails or that a shutdown ends, so the next restore can report it.
+    fs::write(&places.unsaved, "")?;
+    sync_directory(card)?;
     promote(places)?;
     let current = places.generation(Generation::Current);
     ensure!(
@@ -331,18 +394,22 @@ fn save_locked(places: &Places) -> Result<()> {
     );
     let incoming = places.generation(Generation::Incoming);
     remove_tree(&incoming)?;
-    copy_tree(&places.memory, &incoming, Durability::Card)?;
+    copy_unchanged(&places.memory, &incoming, Durability::Card, || Ok(()))?;
     sync_directory(&places.snapshots)?;
     fs::rename(&incoming, places.generation(Generation::Staged))?;
     sync_directory(&places.snapshots)?;
-    promote(places)
+    promote(places)?;
+    fs::remove_file(&places.unsaved)?;
+    sync_directory(card)
 }
 
 /// Saves the state and releases its memory copy, which stays in place when the save fails.
 fn unload(places: &Places) -> Result<()> {
     let _lock = lock(places)?;
     save_locked(places)?;
-    remove_tree(&places.memory)
+    remove_tree(&places.discard)?;
+    fs::rename(&places.memory, &places.discard)?;
+    remove_tree(&places.discard)
 }
 
 fn initialize(places: &Places) -> Result<Initialized> {
@@ -438,8 +505,8 @@ pub(crate) fn run(operation: Operation, app: &str) -> Result<()> {
         .arg("unshare")
         .arg(env::current_exe()?)
         .args(["state-files", operation.command(), app.name()])
-        .arg(runtime)
-        .arg(home)
+        .arg(&runtime)
+        .arg(&home)
         .status()?;
     ensure!(
         status.success(),
@@ -447,6 +514,18 @@ pub(crate) fn run(operation: Operation, app: &str) -> Result<()> {
         operation.command(),
         app.name()
     );
+    // A save that failed during shutdown couldn't report itself, because the user manager was stopping.
+    if operation == Operation::Restore && Places::new(app, &runtime, &home).unsaved.exists() {
+        println!(
+            "The last {} save didn't finish, so the restored state can be older",
+            app.name()
+        );
+        let report = format!("app-state-alert@{}.service", app.name());
+        let status = Command::new(SYSTEMCTL)
+            .args(["--user", "start", "--no-block", &report])
+            .status()?;
+        ensure!(status.success(), "could not start {report}");
+    }
     Ok(())
 }
 
@@ -547,8 +626,8 @@ pub(crate) fn alert(app: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        App, Found, Generation, Initialized, Origin, Places, app_stopped, initialize, origin,
-        persist, publisher_token, restore, save, unload,
+        App, Durability, Found, Generation, Initialized, Origin, Places, app_stopped,
+        copy_unchanged, initialize, origin, persist, publisher_token, restore, save, unload,
     };
     use anyhow::{Context, Result};
     use std::{
@@ -944,6 +1023,61 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(read(&places.memory, "readings.redb")?, "newer");
         assert_eq!(restore(&places)?, Origin::Memory);
+        Ok(())
+    }
+
+    #[test]
+    fn a_partly_released_memory_copy_is_never_restored() -> Result<()> {
+        let scratch = Scratch::new()?;
+        let places = scratch.places(App::Beszel);
+        populate(&places.memory, &[("data.db", "saved"), ("key", "secret")])?;
+        unload(&places)?;
+        assert!(!places.memory.exists() && !places.discard.exists());
+        // A stop timeout can end the release after the move and before the removal finishes.
+        populate(&places.discard, &[("key", "secret")])?;
+        assert_eq!(restore(&places)?, Origin::Snapshot(Generation::Current));
+        assert_eq!(read(&places.memory, "data.db")?, "saved");
+        assert!(!places.discard.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_copy_fails_when_the_app_writes_to_its_state_meanwhile() -> Result<()> {
+        let scratch = Scratch::new()?;
+        let source = scratch.0.join("source");
+        populate(&source, &[("data.db", "rows")])?;
+        copy_unchanged(
+            &source,
+            &scratch.0.join("quiet"),
+            Durability::Memory,
+            || Ok(()),
+        )?;
+        for (name, write) in [
+            ("same-size", ("data.db", "rowz")),
+            ("new-file", ("data.db-wal", "page")),
+        ] {
+            let result = copy_unchanged(&source, &scratch.0.join(name), Durability::Memory, || {
+                Ok(fs::write(source.join(write.0), write.1)?)
+            });
+            assert!(result.is_err(), "accepted a copy despite {name}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_unfinished_save_stays_marked_until_a_later_save_succeeds() -> Result<()> {
+        let scratch = Scratch::new()?;
+        let places = scratch.places(App::Humidity);
+        populate(&places.memory, &[("readings.redb", "history")])?;
+        save(&places)?;
+        assert!(!places.unsaved.exists());
+        fs::set_permissions(&places.snapshots, fs::Permissions::from_mode(0o500))?;
+        let result = unload(&places);
+        fs::set_permissions(&places.snapshots, fs::Permissions::from_mode(0o700))?;
+        assert!(result.is_err());
+        assert!(places.unsaved.is_file());
+        unload(&places)?;
+        assert!(!places.unsaved.exists());
         Ok(())
     }
 
