@@ -521,10 +521,14 @@ pub(crate) fn run(operation: Operation, app: &str) -> Result<()> {
             app.name()
         );
         let report = format!("app-state-alert@{}.service", app.name());
-        let status = Command::new(SYSTEMCTL)
+        // The restored state is complete, so a warning that can't be queued mustn't keep the app down.
+        match Command::new(SYSTEMCTL)
             .args(["--user", "start", "--no-block", &report])
-            .status()?;
-        ensure!(status.success(), "could not start {report}");
+            .status()
+        {
+            Ok(status) if status.success() => {}
+            outcome => eprintln!("Could not queue {report}: {outcome:?}"),
+        }
     }
     Ok(())
 }

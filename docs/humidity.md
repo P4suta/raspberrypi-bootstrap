@@ -80,9 +80,9 @@ If the container is absent because a candidate failed to start, roll back before
 ```sh
 podman tag "$(podman container inspect --format '{{.Image}}' humidity-monitor)" localhost/humidity-monitor:previous
 systemctl --user stop app-state@humidity-monitor.service
-test ! -e "$XDG_RUNTIME_DIR/state/humidity-monitor"
-podman load --input /private/path/receiver.tar
-systemctl --user start humidity-monitor.service
+test ! -e "$XDG_RUNTIME_DIR/state/humidity-monitor" &&
+  podman load --input /private/path/receiver.tar &&
+  systemctl --user start humidity-monitor.service
 ```
 
 Open the dashboard and check a fresh reception and a measurement from before the upgrade.

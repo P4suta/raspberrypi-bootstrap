@@ -238,6 +238,7 @@ The checkpoint stops the app, saves its state, and starts the app even when the 
 It also starts an app that someone stopped alone, so stop `app-state@APP.service` to keep an app stopped.
 That stop ends the app, saves its state, and stops its checkpoint timer.
 A checkpoint that runs during that stop doesn't start the app again, because its start refuses to replace the pending stop.
+That checkpoint ends as failed and sends a warning, while the stop of the state unit still saves the state.
 A failed save or restore runs `app-state-alert@APP.service`, which publishes a warning to the private ntfy topic with the Beszel publisher's token.
 The warning waits for ntfy and retries for 45 seconds, because a restore can fail at boot before ntfy listens.
 Each save leaves `~/state/.APP.unsaved` until it finishes.
