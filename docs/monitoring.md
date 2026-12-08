@@ -132,7 +132,8 @@ A failed save keeps the memory copy, which the next start prefers over any snaps
 Use the snapshot only after the stop, when `$XDG_RUNTIME_DIR/state/monitoring-beszel` no longer exists.
 Run each step as `apps` inside `podman unshare`, because container users own the snapshot's files, and continue only when the step succeeds.
 
-To back up, archive `~/state/monitoring-beszel` under a temporary name in `~/backups`.
+To back up, archive `monitoring-beszel` relative to `~/state`, as `tar --directory ~/state` does, under a temporary name in `~/backups`.
+The restore then finds `monitoring-beszel` at the top of the archive.
 Give the archive a new dated name only when `tar` succeeds, so a new archive never replaces an earlier one.
 
 To restore, unpack the archive into a new empty directory under `~/state`, and confirm that it holds `monitoring-beszel/current`.

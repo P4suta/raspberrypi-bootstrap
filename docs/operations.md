@@ -262,10 +262,12 @@ Until the first save, the earlier copies are the only data on the SD card.
 After a checkpoint, confirm that `~/state/APP/current` holds the app's files, and only then remove the earlier copies with `podman volume rm monitoring-beszel` and `rm -r ~/humidity-monitor` as `apps`.
 The removal keeps a lost snapshot from falling back to stale data.
 Reverting the profile mounts the earlier copies again, and they lack every change since the first start.
-Before reverting, stop both state units, confirm that no `$XDG_RUNTIME_DIR/state/APP` remains, and confirm that each `~/state/APP/current` holds the app's files.
+Before reverting, stop both state units and confirm that no `$XDG_RUNTIME_DIR/state/APP` remains.
+A save that stopped between its renames leaves the newest snapshot in `~/state/APP/staged`, so each app's newest snapshot is `staged` when it exists and `current` otherwise.
+Confirm that the newest snapshot holds the app's files.
 Create the volume with `podman volume create monitoring-beszel`, or `~/humidity-monitor` with mode 0700, when the cleanup removed it.
 The receiver's data directory is `~/humidity-monitor`, and the hub's is the path that `podman volume inspect monitoring-beszel --format '{{.Mountpoint}}'` prints.
-Inside `podman unshare`, empty each data directory and copy the contents of its `current` into it, because the earlier copies hold files that the apps have since deleted.
+Inside `podman unshare`, empty each data directory and copy the contents of the newest snapshot into it, because the earlier copies hold files that the apps have since deleted.
 
 To measure the SD card's daily writes, read the root file system's lifetime write counter at the start and end of a 24-hour window.
 The difference is the KiB written in that window.
