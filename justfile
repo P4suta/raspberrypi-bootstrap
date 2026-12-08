@@ -153,10 +153,10 @@ monitoring-check:
     /usr/local/bin/raspberrypi-maintenance monitoring-check
 
 humidity-plan:
-    MISE_ENV=arm64,humidity mise bootstrap --dry-run --only files
+    MISE_ENV=arm64,apps,humidity mise bootstrap --dry-run --only files
 
 humidity-apply:
-    MISE_ENV=arm64,humidity mise bootstrap --yes --only files
+    MISE_ENV=arm64,apps,humidity mise bootstrap --yes --only files
     sudo systemctl reload dbus.service
 
 humidity-prepare directory address:

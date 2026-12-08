@@ -36,10 +36,7 @@ mode = "0644"
 
 [bootstrap.files."/var/lib/apps/.config/containers/systemd/beszel.volume"]
 os = "linux"
-source = "apps/monitoring/beszel.volume"
-owner = "apps"
-group = "apps"
-mode = "0644"
+state = "absent"
 
 [bootstrap.files."/var/lib/apps/.config/containers/systemd/ntfy.volume"]
 os = "linux"

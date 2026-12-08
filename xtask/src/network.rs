@@ -7,7 +7,7 @@ mod native;
 mod units;
 
 pub(crate) use native::recover;
-pub(crate) use units::check;
+pub(crate) use units::{check, span};
 
 pub(crate) const INTERFACE: &str = "eth0";
 const FAULT_GRACE: Seconds = Seconds(180);

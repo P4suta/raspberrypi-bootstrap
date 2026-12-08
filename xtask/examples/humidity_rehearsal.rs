@@ -13,7 +13,7 @@ use std::{
 
 const DASHBOARD: &str = "http://127.0.0.1:8092/";
 const TOPIC: &str = "http://127.0.0.1:8081/home-status/json";
-const DATA: &str = "/var/lib/apps/humidity-monitor";
+
 const MODE: &str = "/run/humidity-rehearsal-mode";
 const RESTART: &str = "/var/tmp/humidity-rehearsal-checkpoint";
 const CONFIG: &str = "/var/lib/apps/.config/humidity-monitor/monitor.toml";
@@ -69,7 +69,18 @@ fn until(description: &str, mut probe: impl FnMut() -> Result<bool>) -> Result<(
     Ok(())
 }
 
-fn configured_history(settings: &str) -> Result<PathBuf> {
+/// The receiver data directory, which the app state unit keeps in the runtime directory of `apps`.
+fn data(uid: &str) -> PathBuf {
+    PathBuf::from(format!("/run/user/{uid}/state/humidity-monitor"))
+}
+
+fn app_uid() -> Result<String> {
+    let account = Command::new("id").args(["-u", "apps"]).output()?;
+    ensure!(account.status.success(), "read the app account UID");
+    Ok(std::str::from_utf8(&account.stdout)?.trim().to_owned())
+}
+
+fn configured_history(data: &Path, settings: &str) -> Result<PathBuf> {
     let name = settings
         .lines()
         .find_map(|line| line.strip_prefix("database = \"/data/")?.strip_suffix('"'))
@@ -78,7 +89,7 @@ fn configured_history(settings: &str) -> Result<PathBuf> {
         Path::new(name).file_name().is_some_and(|file| file == name) && name.ends_with(".redb"),
         "invalid recorder database path"
     );
-    Ok(Path::new(DATA).join(name))
+    Ok(data.join(name))
 }
 
 fn timestamp(fragment: &str) -> Result<&str> {
@@ -146,11 +157,9 @@ fn seed_history(path: &Path) -> Result<()> {
 }
 
 fn check_access(client: &Client) -> Result<()> {
-    let account = Command::new("id").args(["-u", "apps"]).output()?;
-    ensure!(account.status.success(), "read the app account UID");
-    let uid = std::str::from_utf8(&account.stdout)?.trim();
-    let app_uid: u32 = uid.parse()?;
-    ensure!(app_uid > 0, "the app account must be unprivileged");
+    let uid = app_uid()?;
+    let account: u32 = uid.parse()?;
+    ensure!(account > 0, "the app account must be unprivileged");
     let runtime = format!("XDG_RUNTIME_DIR=/run/user/{uid}");
     let pid = Command::new("runuser")
         .args([
@@ -175,8 +184,13 @@ fn check_access(client: &Client) -> Result<()> {
         .find_map(|line| line.strip_prefix("Uid:"))
         .context("missing process identity")?;
     ensure!(
-        fs::metadata(configured_history(&fs::read_to_string(CONFIG)?)?)?.uid() == app_uid
-            && uids.split_whitespace().eq([uid; 4]),
+        fs::metadata(configured_history(
+            &data(&uid),
+            &fs::read_to_string(CONFIG)?
+        )?)?
+        .uid()
+            == account
+            && uids.split_whitespace().eq([uid.as_str(); 4]),
         "monitor must run as apps and own its database"
     );
     let token = fs::read_to_string("/var/tmp/humidity-credentials/runtime/humidity-ntfy-token")?;
@@ -287,7 +301,8 @@ fn shorten_timers() -> Result<()> {
         );
         settings = settings.replace(production, fixture);
     }
-    let old_path = configured_history(&settings)?;
+    let data = data(&app_uid()?);
+    let old_path = configured_history(&data, &settings)?;
     let run = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
@@ -296,7 +311,7 @@ fn shorten_timers() -> Result<()> {
         "database = \"/data/readings.redb\"",
         &format!("database = \"/data/{file}\""),
     );
-    let path = configured_history(&settings)?;
+    let path = configured_history(&data, &settings)?;
     ensure!(path != old_path, "expected the production redb path");
     seed_history(&path.with_extension("sqlite"))?;
     fs::write(CONFIG, settings)?;
@@ -337,7 +352,7 @@ mod tests {
         assert!(verify_saved_samples(&html.replace("45％", "44％"), imported, recorded).is_err());
         assert!(verify_saved_samples(&html.replace("43％", "44％"), imported, recorded).is_err());
         assert!(verify_saved_samples(html, imported, timestamp(html)?).is_err());
-        assert!(configured_history("database = \"/data/../wrong.redb\"").is_err());
+        assert!(configured_history(&data("1001"), "database = \"/data/../wrong.redb\"").is_err());
         Ok(())
     }
 

@@ -1,0 +1,12 @@
+[Unit]
+Description=Keep %i state in memory between checkpoints
+Wants=app-state-checkpoint@%i.timer
+OnFailure=app-state-alert@%i.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/raspberrypi-maintenance state-restore %i
+ExecStop=/usr/local/bin/raspberrypi-maintenance state-unload %i
+TimeoutStartSec=5min
+TimeoutStopSec=90s

@@ -43,8 +43,9 @@ The rehearsal also verifies the production policy.
 The hub client reads every page of record lists and rejects repeated identities.
 A disposable registration test crosses the 100-record page boundary before cleanup.
 NAS retirement must remove its registration and notification rules while preserving every other system, notification rule, and registration identity.
-Stopped-volume export and import must preserve the account, hub key, system identity, and existing statistics.
-Restarting the isolated machine must preserve automatic service startup, metrics, and the ntfy message cache.
+A checkpoint and a restored snapshot archive must preserve the account, hub key, system identity, and existing statistics.
+A hub without a snapshot or earlier data must refuse to start and send an ntfy notification.
+Restarting the isolated machine must save the hub state at shutdown and preserve automatic service startup, metrics, and the ntfy message cache.
 Local notifications have no external upstream.
 
 ## Private runtime configuration
@@ -90,7 +91,8 @@ sudo install -o apps -g apps -m 0755 "$HOME/beszel-agent" /var/lib/apps/monitori
 
 Stop the source hub and wait for its process to exit before taking a complete backup of `beszel_data` with its private key and both SQLite databases.
 Verify the backup and preserve the source installation as the rollback checkpoint.
-Restore the complete data directory into the stopped rootless `monitoring-beszel` volume and normalize ownership for user ID 10001.
+Before the first start of the target hub, copy the complete data directory into `/var/lib/apps/state/monitoring-beszel/current` inside `podman unshare`.
+The `:U` mount option normalizes its ownership for user ID 10001 when the hub starts.
 Start the target hub and ntfy before changing agent endpoints.
 Expose each loopback service through its selected Tailscale Serve HTTPS port, preserving existing routes.
 Verify TLS from another tailnet device.
@@ -121,6 +123,27 @@ Use `cached /private/path/client.json MESSAGE_ID` after restarting the target to
 Perform target-specific network, hardware, and reboot checks only after the local rehearsal passes.
 If migration fails, stop the target hub before restarting the preserved source hub and restore the prior agent endpoints.
 Avoid simultaneous writers to either hub data directory.
+
+## Hub backup and restore
+
+The hub keeps its data in memory and saves a snapshot to `/var/lib/apps/state/monitoring-beszel` every six hours and at shutdown.
+Stopping `app-state@monitoring-beszel.service` stops the hub, saves its state, and releases the memory copy.
+Run these commands as `apps` to archive the saved snapshot and start the hub again.
+
+```sh
+systemctl --user stop app-state@monitoring-beszel.service
+podman unshare tar --create --file ~/backups/beszel-state.tar --directory ~/state monitoring-beszel
+systemctl --user start monitoring-beszel.service
+```
+
+To restore an archive, stop the state unit, replace the snapshot, and start the hub, which loads the restored snapshot into memory.
+
+```sh
+systemctl --user stop app-state@monitoring-beszel.service
+podman unshare rm -r ~/state/monitoring-beszel
+podman unshare tar --extract --file ~/backups/beszel-state.tar --directory ~/state
+systemctl --user start monitoring-beszel.service
+```
 
 ## NAS retirement
 

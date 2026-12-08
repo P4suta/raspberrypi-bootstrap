@@ -7,12 +7,19 @@ mod network;
 mod operations;
 mod publication;
 mod routing;
+mod state;
 
 pub(crate) struct OperationLock(fs::File);
 
 impl OperationLock {
     pub(crate) fn acquire(file: fs::File) -> Result<Self> {
         Self::try_acquire(file)?.context("another operation holds the lock")
+    }
+
+    /// Waits until other holders release the lock.
+    pub(crate) fn wait(file: fs::File) -> Result<Self> {
+        file.lock()?;
+        Ok(Self(file))
     }
 
     /// Returns `None` while another holder keeps the lock.
@@ -33,7 +40,7 @@ impl Drop for OperationLock {
     }
 }
 
-const USAGE: &str = "raspberrypi-maintenance check | check-publication | check-dependencies | preflight | preflight-init MISE AGENT | humidity-prepare DIRECTORY ADDRESS | cached CONFIG ID | prepare|retire-nas|reader-password|reader-password-resume|reader-password-check|configure|status|notifications|verify CONFIG | host-plan|host-check CONFIG | host-apply CONFIG BACKUP | host-restore|agent-migrate|agent-restore BACKUP | host-recover | network-recover | portal-render CONFIG OUTPUT | memory-bootline PATH | source-stage SOURCE OUTPUT | source-verify SOURCE | apps-check | monitoring-check | apps-restart metrics|notifications|agent|telephone";
+const USAGE: &str = "raspberrypi-maintenance check | check-publication | check-dependencies | preflight | preflight-init MISE AGENT | humidity-prepare DIRECTORY ADDRESS | cached CONFIG ID | prepare|retire-nas|reader-password|reader-password-resume|reader-password-check|configure|status|notifications|verify CONFIG | host-plan|host-check CONFIG | host-apply CONFIG BACKUP | host-restore|agent-migrate|agent-restore BACKUP | host-recover | network-recover | portal-render CONFIG OUTPUT | memory-bootline PATH | source-stage SOURCE OUTPUT | source-verify SOURCE | apps-check | monitoring-check | apps-restart metrics|notifications|agent|telephone | state-init|state-restore|state-save|state-unload|state-alert monitoring-beszel|humidity-monitor";
 
 /// Returns each `(section, key, value)` assignment of a unit in order.
 fn assignments(document: &str) -> Result<Vec<(&str, &str, &str)>> {
@@ -209,6 +216,11 @@ fn validate_documents(hub: &str, ntfy: &str, server: &Value) -> Result<()> {
 
 fn main() -> Result<()> {
     let arguments: Vec<_> = env::args().skip(1).collect();
+    if let [command, app] = arguments.as_slice()
+        && let Some(operation) = state::Operation::parse(command)
+    {
+        return state::run(operation, app);
+    }
     match arguments.as_slice() {
         [command, directory, address] if command == "humidity-prepare" => {
             operations::humidity::register(Path::new(directory), address)
@@ -232,6 +244,10 @@ fn main() -> Result<()> {
         [command] if command == "host-recover" => host::recover(),
         [command] if command == "network-recover" => network::recover(),
         [command, path] if command == "memory-bootline" => host::bootline(Path::new(path)),
+        [command, app] if command == "state-alert" => state::alert(app),
+        [command, operation, app, runtime, home] if command == "state-files" => {
+            state::files(operation, app, Path::new(runtime), Path::new(home))
+        }
         [command, source, destination] if command == "source-stage" => {
             host::stage(Path::new(source), Path::new(destination))
         }
@@ -288,6 +304,7 @@ fn check(root: &Path) -> Result<()> {
         root.join("apps/quadlet/excalidraw.container"),
     )?)?;
     validate_app_supervision(root)?;
+    state::check(root)?;
     let path = root.join("apps/monitoring");
     validate_documents(
         &fs::read_to_string(path.join("beszel.container"))?,

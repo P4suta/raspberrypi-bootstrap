@@ -45,9 +45,11 @@ On the Pi, install the generated `runtime/ntfy.env` in `~apps/.config/monitoring
 Set both files to mode 0600 with user and group `apps`.
 Pass the generated `runtime/humidity-ntfy-token` to the rootless secret store using a private input file.
 Run the following commands as `apps` for the first installation.
+The receiver keeps its data in memory between checkpoints, and `state-init` gives a new host an empty snapshot.
 
 ```sh
 podman secret create humidity-ntfy-token /private/path/runtime/humidity-ntfy-token
+raspberrypi-maintenance state-init humidity-monitor
 systemctl --user daemon-reload
 systemctl --user restart monitoring-ntfy.service
 systemctl --user start humidity-monitor.service
@@ -62,7 +64,8 @@ Open the private HTTPS address on a phone connected to the tailnet.
 ## Upgrade the receiver
 
 Stop `humidity-monitor.service` as `apps` before replacing the receiver image.
-Keep the data volume and make room for both database files.
+The data stays in memory under `app-state@humidity-monitor.service` during the upgrade, and the [state checkpoints](operations.md#journal-and-app-state-in-memory) save it to `/var/lib/apps/state/humidity-monitor`.
+Make room for both database files in memory and in the snapshot.
 On startup the new receiver imports `/data/readings.sqlite` into `/data/readings.redb` and retains the original file.
 
 Keep the running receiver and one previous image under fixed tags.

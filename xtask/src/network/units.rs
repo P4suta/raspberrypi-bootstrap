@@ -274,7 +274,7 @@ fn bounded(value: Option<&str>, limits: RangeInclusive<u64>) -> Result<u64> {
 }
 
 /// A systemd time span in microseconds, or `None` for `infinity`.
-fn span(value: &str) -> Result<Option<u64>> {
+pub(crate) fn span(value: &str) -> Result<Option<u64>> {
     if value == "infinity" {
         return Ok(None);
     }

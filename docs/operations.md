@@ -188,3 +188,67 @@ journalctl --unit tailscaled.service --since -5min
 
 Reverting the declaration leaves the drop-in in place, and `host-restore` doesn't manage it.
 To see path changes while diagnosing connectivity, delete `/etc/systemd/system/tailscaled.service.d/50-journal-filter.conf` and restart tailscaled with the same commands.
+
+## Journal and app state in memory
+
+journald, the Beszel hub, and `humidity-monitor` keep routine writes in memory and reach the SD card at checkpoints.
+A sudden power loss loses up to six hours of their data, as the [decision record](adr/keep-routine-state-in-memory-between-checkpoints.md) accepts.
+
+After the boot-time flush, `journal-in-memory.service` runs `journalctl --relinquish-var`, so journald writes to `/run/log/journal`.
+journald stays there after its own restart.
+`journal-checkpoint.timer` runs `journalctl --flush` and `journalctl --relinquish-var` every six hours.
+Each flush moves the entries into `/var/log/journal` with the usual retention and empties `/run/log/journal`.
+At shutdown, stopping `journal-in-memory.service` flushes the journal, and journald keeps writing to `/var` until power-off.
+The drop-in `/etc/systemd/journald.conf.d/50-runtime-size.conf` limits the runtime journal to 192 MiB.
+journald reads it at startup, so restart journald once after applying the profile.
+
+```sh
+sudo systemctl restart systemd-journald.service
+systemctl is-active journal-in-memory.service journal-checkpoint.timer
+sudo journalctl --header | grep 'File path' | head -n 1
+sudo systemctl start journal-checkpoint.service
+```
+
+The header names `/run/log/journal` while journald writes to memory.
+journald keeps separate journal files for user accounts only on `/var`, so entries of `apps` units go to the system journal.
+The `apps` account can no longer read them with `journalctl --user`.
+`journalctl --user-unit` as root matches only root's own user units, so read an app unit's entries from the administrator account by its fields.
+
+```sh
+sudo journalctl _SYSTEMD_USER_UNIT=ndl-search-tool.service + USER_UNIT=ndl-search-tool.service
+```
+
+The Beszel hub and `humidity-monitor` mount their data from `/run/user/UID/state/APP`, the runtime directory of `apps`.
+Lingering keeps that directory from boot to shutdown.
+Each app requires `app-state@APP.service`, which runs `raspberrypi-maintenance state-restore APP` before the app starts and `state-unload APP` after it stops.
+A restore keeps a copy already in memory, because a failed save leaves the newer data there.
+Otherwise it copies the newest snapshot from `/var/lib/apps/state/APP`.
+A save copies memory into `incoming`, syncs every file, renames the copy to `staged`, and then to `current`, keeping the replaced snapshot as `previous`.
+On the first start the restore copies the Podman volume `monitoring-beszel` or `/var/lib/apps/humidity-monitor` and leaves the original unchanged.
+A state unit without a snapshot or earlier data fails, so its app stays stopped.
+`raspberrypi-maintenance state-init APP` creates an empty snapshot for an app that has never stored data, and it changes nothing when data exists.
+The helper runs its file work inside `podman unshare`, because container users own the hub's files.
+
+`app-state-checkpoint@APP.timer` starts with the state unit and runs every six hours.
+The checkpoint stops the app, saves its state, and starts the app even when the save fails.
+A failed save or restore runs `app-state-alert@APP.service`, which publishes a warning to the private ntfy topic with the Beszel publisher's token.
+Stop the apps before applying the profile for the first time, so the first start copies data that no process changes.
+
+```sh
+systemctl --user stop monitoring-beszel.service humidity-monitor.service
+systemctl --user daemon-reload
+systemctl --user start monitoring-beszel.service humidity-monitor.service
+systemctl --user list-timers 'app-state-checkpoint@*'
+systemctl --user start app-state-checkpoint@monitoring-beszel.service
+```
+
+Run the commands as `apps`.
+After the first verified start, remove the earlier copies with `podman volume rm monitoring-beszel` and `rm -r ~/humidity-monitor` as `apps`, so a lost snapshot can't fall back to stale data.
+
+To measure the SD card's daily writes, read the root file system's lifetime write counter at the start and end of a 24-hour window.
+The difference is the KiB written in that window.
+
+```sh
+date --iso-8601=seconds
+cat /sys/fs/ext4/mmcblk0p2/lifetime_write_kbytes
+```

@@ -1,0 +1,14 @@
+[Unit]
+Description=Keep the journal in memory between checkpoints
+Documentation=man:journalctl(1)
+After=systemd-journal-flush.service
+RequiresMountsFor=/var/log/journal
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/journalctl --relinquish-var
+ExecStop=/usr/bin/journalctl --flush
+
+[Install]
+WantedBy=multi-user.target
