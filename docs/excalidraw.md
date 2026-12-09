@@ -51,7 +51,7 @@ Use an empty path on the origin.
 ```
 
 Run `publish-excalidraw drawing.mmd` to convert Mermaid, or pass an existing `.excalidraw` file to preserve its elements and styling.
-The command renders a preview image, uploads both files outside the served directory, and publishes them with one rename.
+The command renders a preview image with the export options below, uploads both files outside the served directory, and publishes them with one rename.
 It reads both files back over HTTPS before printing their locations.
 Attach the image at `preview_path` in a private reply, or give its local path in a text terminal.
 Share `png_url` or `editor_url` privately when the reader asks for a link.
@@ -60,9 +60,10 @@ The editor and diagram links work from an authorized device even after the conta
 ## Attach a figure to an issue or blog post
 
 Export the scene on the workstation as a standalone `.png` file.
+The options render at eight times the scene size, and the CLI shrinks a larger image proportionally so no side exceeds 8192 pixels.
 
 ```sh
-npx --yes @excalidraw/cli@1.1.2 render drawing.excalidraw --out figure.png
+npx --yes @excalidraw/cli@1.1.2 render drawing.excalidraw --out figure.png --scale 8 --max-width 8192 --max-height 8192
 ```
 
 Check the labels, filename, alt text, and file metadata for private network details.

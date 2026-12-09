@@ -58,24 +58,34 @@ fn directory(variable: &str, fallback: &str) -> Result<PathBuf> {
     Ok(PathBuf::from(env::var_os("HOME").context("missing home directory")?).join(fallback))
 }
 
-fn cli(operation: &str, source: &Path, destination: &Path) -> Result<()> {
-    let status = Command::new("npx")
+fn cli(operation: &str, source: &Path, destination: &Path) -> Command {
+    let mut command = Command::new("npx");
+    command
         .args(["--yes", CLI, operation])
         .arg(source)
         .arg("--out")
         .arg(destination)
-        .stdout(Stdio::null())
+        .stdout(Stdio::null());
+    command
+}
+
+fn run(mut command: Command) -> Result<()> {
+    let status = command
         .status()
         .context("start the Excalidraw CLI with npx")?;
-    ensure!(status.success(), "Excalidraw {operation} failed: {status}");
+    ensure!(status.success(), "{command:?} failed: {status}");
     Ok(())
 }
 
-fn render(input: &Path, archive: &Path) -> Result<()> {
+fn render(
+    input: &Path,
+    archive: &Path,
+    mut execute: impl FnMut(Command) -> Result<()>,
+) -> Result<()> {
     let scene = archive.join(SCENE);
     match input.extension().and_then(|v| v.to_str()) {
         Some("mmd") => {
-            cli("mermaid", input, &scene)?;
+            execute(cli("mermaid", input, &scene))?;
             let mut document: Value = serde_json::from_slice(&fs::read(&scene)?)?;
             document["appState"]["viewBackgroundColor"] = json!("#ffffff");
             let elements = document["elements"]
@@ -98,7 +108,17 @@ fn render(input: &Path, archive: &Path) -> Result<()> {
         }
         _ => bail!("expected a Mermaid (.mmd) or Excalidraw (.excalidraw) file"),
     }
-    cli("render", &scene, &archive.join(PREVIEW))
+    let mut preview = cli("render", &scene, &archive.join(PREVIEW));
+    // Readers enlarge previews; the CLI shrinks larger images proportionally to the limits.
+    preview.args([
+        "--scale",
+        "8",
+        "--max-width",
+        "8192",
+        "--max-height",
+        "8192",
+    ]);
+    execute(preview)
 }
 
 fn transfer(transport: &mut Command, archive: &Path, batch: &str) -> Result<()> {
@@ -184,7 +204,7 @@ fn main() -> Result<()> {
     fs::DirBuilder::new()
         .mode(PRIVATE_DIRECTORY_MODE)
         .create(&archive)?;
-    if let Err(error) = render(&input, &archive) {
+    if let Err(error) = render(&input, &archive, run) {
         if let Err(cleanup) = fs::remove_dir_all(&archive) {
             eprintln!("Could not remove incomplete local drawing: {cleanup}");
         }
@@ -255,6 +275,61 @@ mod tests {
             config.ssh_host = alias.into();
             assert!(config.origin().is_err());
         }
+    }
+
+    #[test]
+    fn previews_render_at_eight_times_scale_within_8192_pixels() -> Result<()> {
+        let root = env::temp_dir().join(format!("excalidraw-render-{}", std::process::id()));
+        let archive = root.join("archive");
+        fs::create_dir_all(&archive)?;
+        let input = root.join("drawing.mmd");
+        fs::write(&input, "flowchart LR\n  a --> b\n")?;
+        let mut calls = Vec::new();
+        render(&input, &archive, |command| {
+            let args: Vec<_> = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            if args[2] == "mermaid" {
+                fs::write(
+                    archive.join(SCENE),
+                    r##"{"appState":{},"elements":[{"strokeColor":"#1e1e1e","backgroundColor":"transparent"}]}"##,
+                )?;
+            }
+            calls.push(args);
+            Ok(())
+        })?;
+        let path = |path: PathBuf| path.to_string_lossy().into_owned();
+        let scene = path(archive.join(SCENE));
+        assert_eq!(
+            calls,
+            [
+                vec![
+                    "--yes".into(),
+                    CLI.into(),
+                    "mermaid".into(),
+                    path(input),
+                    "--out".into(),
+                    scene.clone(),
+                ],
+                vec![
+                    "--yes".into(),
+                    CLI.into(),
+                    "render".into(),
+                    scene,
+                    "--out".into(),
+                    path(archive.join(PREVIEW)),
+                    "--scale".into(),
+                    "8".into(),
+                    "--max-width".into(),
+                    "8192".into(),
+                    "--max-height".into(),
+                    "8192".into(),
+                ],
+            ]
+        );
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]
